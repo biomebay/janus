@@ -69,6 +69,10 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
   const platforms = { ...(previous?.platforms ?? {}) };
 
   for (const entry of uploaded) {
+    // Several artifacts share one platform (Windows setup + msi, macOS app + dmg):
+    // keep the first one, it is the installable the updater expects.
+    if (platforms[entry.artifact.platform]) continue;
+
     platforms[entry.artifact.platform] = {
       // Unsigned builds: Tauri's updater requires a signature, so keep it empty
       // until signing keys are configured.
