@@ -2,8 +2,7 @@ import { $ } from "bun";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Artifact, BuildOptions } from "../types";
-
-const BUNDLE = "src-tauri/target/release/bundle";
+import { bundleRoot } from "./bundle";
 
 export async function buildMacos(options: BuildOptions): Promise<Artifact[]> {
   if (!options.dryRun && process.platform !== "darwin") {
@@ -12,15 +11,20 @@ export async function buildMacos(options: BuildOptions): Promise<Artifact[]> {
 
   const args = ["tauri", "build"];
 
+  const triple =
+    options.arch === "universal"
+      ? "universal-apple-darwin"
+      : options.arch === "x64"
+        ? "x86_64-apple-darwin"
+        : "aarch64-apple-darwin";
+
   if (options.debug) args.push("--debug");
-  if (options.arch === "universal") args.push("--target", "universal-apple-darwin");
-  else if (options.arch === "x64") args.push("--target", "x86_64-apple-darwin");
-  else args.push("--target", "aarch64-apple-darwin");
+  args.push("--target", triple);
 
   console.log(`[macos] bun ${args.join(" ")}`);
   if (!options.dryRun) await $`bun ${args}`;
 
-  const root = options.debug ? BUNDLE.replace("/release/", "/debug/") : BUNDLE;
+  const root = await bundleRoot(options.debug ? "debug" : "release", triple);
   const appDir = path.join(root, "macos");
   const dmgDir = path.join(root, "dmg");
 
