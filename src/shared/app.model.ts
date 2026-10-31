@@ -1,4 +1,4 @@
-import { action, atom } from "@reatom/core";
+import { action, atom, type Ctx } from "@reatom/core";
 import { withAssign } from "@reatom/primitives";
 import { $news } from "./components/news.model";
 import { $playTarget, $serverStatus } from "./components/main.model";
@@ -7,6 +7,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { $appearance, type BackgroundImage } from "./components/appearance.model";
 import { injectCtx, ROUTES } from "../router";
 import { invoke } from "@tauri-apps/api/core";
+import { $settings } from "./components/settings.model";
 import { toast } from "solid-sonner";
 import { $auth } from "./components/auth.model";
 import { $game } from "./components/main.model";
@@ -24,6 +25,25 @@ $serverStatus.fetch.onFulfill.onCall((ctx) => {
   $pack.check(ctx)
 })
 
+// Debug mode logs every reatom change to the console; the flag comes from the
+// API session or the local toggle in settings.
+let disconnectLogger: (() => void) | null = null
+
+function applyDebugMode(ctx: Ctx, enabled: boolean) {
+  if (enabled) {
+    if (disconnectLogger) return
+
+    import("@reatom/logger").then(({ connectLogger }) => {
+      if (!disconnectLogger) disconnectLogger = connectLogger(ctx)
+    }).catch(() => undefined)
+  } else if (disconnectLogger) {
+    disconnectLogger()
+    disconnectLogger = null
+  }
+}
+
+$settings.debug.onChange((ctx, enabled) => applyDebugMode(ctx, enabled))
+
 export const globalState = atom(null, "globalState").pipe(
   withAssign((_, name) => ({
     isInited: atom(false, `${name}.globalState`),
@@ -39,6 +59,7 @@ export const app = atom(null, "app").pipe(
     }, `${name}.app`),
     init: action((ctx) => {
       app.initAppInfo(ctx)
+      applyDebugMode(ctx, ctx.get($settings.debug))
 
       // The game outlives the launcher, so pick up its state on every start.
       $game.listen(ctx)
@@ -46,21 +67,31 @@ export const app = atom(null, "app").pipe(
         if (pid) toast.info("Игра уже запущена")
       })
 
+      // The route is set before the ready flag: flipping ready re-renders the
+      // router synchronously, and doing it the other way round shows the main
+      // screen for a frame on the first launch.
+      const ready = (path: string) => {
+        window.history.replaceState({}, '', path)
+        $authReady(ctx, true)
+      }
+
       const fallback = () => {
         if (localStorage.getItem("isAuthed")) {
+          ready('/')
           app.initFirstQueries(ctx)
           return
         }
 
-        $authReady(ctx, true)
-        window.history.replaceState({}, '', '/auth');
+        ready('/auth')
       }
 
       // The token lives in the OS keychain; the API decides whether it is still valid.
       $auth.basic.restore(ctx)
         .then((session) => {
+          if (session?.debug) $settings.debug(ctx, true)
+
           if (session) {
-            $authReady(ctx, true)
+            ready('/')
             app.initFirstQueries(ctx)
             return
           }
@@ -69,9 +100,12 @@ export const app = atom(null, "app").pipe(
         .catch(fallback)
     }),
     initAppInfo: action(async (ctx) => {
-      const version = await getVersion()
+      const buildVersion = import.meta.env.VITE_BUILD_VERSION
+      const version = buildVersion ?? await getVersion()
         .catch(() => toast.error("Не удалось получить версию"))
+
       appState.version(ctx, String(version))
+      appState.channel(ctx, import.meta.env.VITE_BUILD_CHANNEL ?? "dev")
 
       const bgimg = await invoke<BackgroundImage | null>("settings_bgimg_get")
         .catch(() => toast.error("Не удалось получить изображение"))
@@ -87,6 +121,7 @@ export const appState = atom(null, "appState").pipe(
   withAssign((_, name) => ({
     authReady: $authReady,
     version: atom<string>("", `${name}.version`),
+    channel: atom<string>("", `${name}.channel`),
     isLoading: atom((ctx) => {
       const isInited = ctx.spy(globalState.isInited);
       // Only the very first fetch may cover the UI: background refreshes (focus,

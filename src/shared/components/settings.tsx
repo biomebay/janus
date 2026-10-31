@@ -7,6 +7,7 @@ import { Label } from "../ui/label"
 import { Slider, SliderFill, SliderLabel, SliderThumb, SliderTrack } from "../ui/slider"
 import { Component, For, JSX, Show, splitProps } from "solid-js"
 import { $settings, SYSTEM_EVENTS } from "./settings.model"
+import { $content, $game, $serverStatus } from "./main.model"
 import { Button } from "../ui/button"
 import { tv, VariantProps } from "tailwind-variants"
 import { cn } from "../lib/cn"
@@ -51,8 +52,13 @@ export const Settings = () => {
   const backgrounds = useAtomAccessor($settings.background.fetch.dataAtom)
   const isOpen = useAtomAccessor($settings.isOpen);
   const version = useAtomAccessor(appState.version)
+  const channel = useAtomAccessor(appState.channel)
   const ram = useAtomAccessor($settings.ram);
   const gameDir = useAtomAccessor($settings.gameDir);
+  const debug = useAtomAccessor($settings.debug);
+  const gamePid = useAtomAccessor($game.pid);
+  const servers = useAtomAccessor($serverStatus.fetch.dataAtom);
+  const bundles = useAtomAccessor($content.bundles);
 
   return (
     <Drawer side="top" open={isOpen()} onOpenChange={v => $settings.isOpen(ctx, v)}>
@@ -112,12 +118,6 @@ export const Settings = () => {
           </div>
           <div class="flex flex-col gap-2 w-full">
             <Label class="text-white text-xl font-medium">
-              Ресурс-пак
-            </Label>
-            <PackChip />
-          </div>
-          <div class="flex flex-col gap-2 w-full">
-            <Label class="text-white text-xl font-medium">
               Фон лаунчера
             </Label>            <div class="flex items-center flex-wrap justify-start w-full gap-2">
               <Show when={backgrounds()}>
@@ -150,13 +150,42 @@ export const Settings = () => {
               </For>
             </div>
           </div>
+          <div class="flex flex-col gap-2 w-full">
+            <div class="flex items-center justify-between w-full">
+              <Label class="text-white text-xl font-medium">
+                Отладка
+              </Label>
+              <Button class="h-9 px-4" onClick={() => $settings.debug(ctx, !debug())}>
+                {debug() ? "Выключить" : "Включить"}
+              </Button>
+            </div>
+            <Show when={debug()}>
+              <div class="flex flex-col gap-2 w-full text-[12px] text-white/70">
+                <p>build: {version()} ({channel()})</p>
+                <p>game dir: {gameDir()}</p>
+                <p>game pid: {gamePid() ?? "—"}</p>
+                <p class="pt-2 text-white/50">content bundles</p>
+                <pre class="bg-black/50 p-2 max-h-32 overflow-auto whitespace-pre-wrap">{JSON.stringify(bundles(), null, 2)}</pre>
+                <p class="pt-2 text-white/50">server status (raw)</p>
+                <pre class="bg-black/50 p-2 max-h-56 overflow-auto whitespace-pre-wrap">{JSON.stringify(servers(), null, 2)}</pre>
+                <div class="pt-2">
+                  <PackChip />
+                </div>
+              </div>
+            </Show>
+          </div>
           <div class="flex items-center gap-2 w-full">
             <Label class="text-white text-xl font-medium">
               Версия
             </Label>
             <div class="flex items-center justify-center bg-neutral-700 rounded-xl px-3 py-1">
               <p class="text-[14px]">
-                {version()}
+                {version() || "—"}
+              </p>
+            </div>
+            <div class="flex items-center justify-center bg-neutral-700 rounded-xl px-3 py-1">
+              <p class="text-[14px] uppercase">
+                {channel() || "dev"}
               </p>
             </div>
           </div>

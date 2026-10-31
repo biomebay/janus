@@ -71,7 +71,11 @@ console.log(`Fasberry build: target=${target} channel=${channel} version=${versi
 // Vite reads `.env`, while the repo keeps the public config in `.env.public`.
 if (!dryRun) {
   try {
-    await Bun.write(".env", await Bun.file(".env.public").text());
+    const publicEnv = (await Bun.file(".env.public").text()).trimEnd();
+    // Vite inlines these at build time, so the settings badge shows the exact
+    // build the tester is running.
+    const buildEnv = `${publicEnv}\nVITE_BUILD_VERSION=${version}\nVITE_BUILD_CHANNEL=${channel}\n`;
+    await Bun.write(".env", buildEnv);
   } catch {
     console.log("[env] .env.public not found, using existing .env");
   }

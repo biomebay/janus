@@ -30,15 +30,20 @@ const Entrypoint: Component<{ ctx: Ctx }> = (props) => (
     <Wrapper>
       <RouterEntry />
     </Wrapper>
-    <Toaster position='bottom-center' visibleToasts={2} />
+    <Toaster position='top-right' visibleToasts={3} gap={8} />
   </ReatomWrapper>
 )
 
 async function start() {
   const ctx = createCtx()
 
+  // Decide the entry route before the first render: the loader is shown until
+  // the session check finishes, so nothing flashes behind it.
+  if (!localStorage.getItem("isAuthed")) {
+    window.history.replaceState({}, "", "/auth")
+  }
+
   if (import.meta.env.DEV) {
-    await import("@reatom/logger").then(r => r.connectLogger(ctx))
     await import("solid-devtools")
   }
 

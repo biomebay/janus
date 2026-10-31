@@ -21,6 +21,7 @@ type LibraryBackgrounds = {
 export const $settings = atom(null, "settings").pipe(
   withAssign((_, name) => ({
     isOpen: atom(false, `${name}.isOpen`),
+    debug: atom(localStorage.getItem("debug-mode") === "1", `${name}.debug`),
     logout: reatomAsync(async (ctx) => {
       await invoke("auth_logout").catch(() => undefined)
 
@@ -84,6 +85,10 @@ export const $settings = atom(null, "settings").pipe(
     )
   }))
 )
+
+$settings.debug.onChange((_ctx, value) => {
+  localStorage.setItem("debug-mode", value ? "1" : "0")
+})
 
 $settings.ram.onChange((_ctx, value) => {
   localStorage.setItem("settings-ram", String(value))

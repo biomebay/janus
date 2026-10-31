@@ -33,6 +33,8 @@ fn api_base() -> String {
 pub struct AuthSession {
   pub nickname: String,
   pub expires_at: String,
+  #[serde(default)]
+  pub debug: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -45,12 +47,16 @@ struct LoginPayload {
   nickname: String,
   token: String,
   expires_at: String,
+  #[serde(default)]
+  debug: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
 struct ValidatePayload {
   nickname: String,
   expires_at: Option<String>,
+  #[serde(default)]
+  debug: Option<bool>,
 }
 
 fn http() -> Result<reqwest::Client, String> {
@@ -88,6 +94,7 @@ pub async fn auth_login(nickname: String, password: String) -> Result<AuthSessio
   Ok(AuthSession {
     nickname: payload.nickname,
     expires_at: payload.expires_at,
+    debug: payload.debug,
   })
 }
 
@@ -122,6 +129,7 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
   Ok(Some(AuthSession {
     nickname: payload.nickname,
     expires_at: payload.expires_at.unwrap_or_default(),
+    debug: payload.debug,
   }))
 }
 

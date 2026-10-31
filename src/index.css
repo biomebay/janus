@@ -120,6 +120,7 @@
 }
 
 [data-sonner-toaster] {
+  --width: 288px;
   position: fixed !important;
   z-index: 999999 !important;
   pointer-events: none;

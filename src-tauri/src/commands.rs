@@ -104,6 +104,37 @@ fn bundle_allowed(bundle: Option<&str>, server: Option<&str>) -> bool {
   }
 }
 
+/// Free memory the launcher may hand to the JVM, in megabytes.
+fn available_ram_mb() -> Option<u64> {
+  let mut system = sysinfo::System::new();
+  system.refresh_memory();
+
+  let bytes = system.available_memory();
+  (bytes > 0).then_some(bytes / 1024 / 1024)
+}
+
+/// Keeps `-Xmx` below what the machine can actually commit: a big heap on a
+/// busy desktop makes the JVM die with "paging file is too small".
+fn clamp_ram(ram_mb: u32) -> u32 {
+  const RESERVE_MB: u64 = 1024;
+  const FLOOR_MB: u64 = 2048;
+
+  let Some(available) = available_ram_mb() else {
+    return ram_mb;
+  };
+
+  let limit = available.saturating_sub(RESERVE_MB).max(FLOOR_MB) as u32;
+
+  if ram_mb > limit {
+    crate::diag::info(format!(
+      "ram clamped: requested {ram_mb} MB, available {available} MB, using {limit} MB"
+    ));
+    limit
+  } else {
+    ram_mb
+  }
+}
+
 /// Reads the tail of the game log and returns a user-facing reason when the JVM
 /// died on something actionable (out of memory is by far the most common).
 fn detect_launch_failure(log_path: &Path) -> Option<String> {
@@ -945,7 +976,7 @@ pub async fn content_overview(app: AppHandle) -> Result<ContentOverview, String>
 #[tauri::command]
 pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, server: Option<String>) -> Result<(), String> {
   CANCEL.store(false, Ordering::Relaxed);
-  let ram_mb = ram_mb.unwrap_or(4096).clamp(1024, 16 * 1024);
+  let ram_mb = clamp_ram(ram_mb.unwrap_or(4096).clamp(1024, 16 * 1024));
 
   let server = server
     .map(|value| value.trim().to_ascii_lowercase())

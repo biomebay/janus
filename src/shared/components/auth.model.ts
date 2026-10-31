@@ -9,6 +9,8 @@ type AuthVariant = "basic" | "qr" | "game";
 export type AuthSession = {
   nickname: string,
   expiresAt: string,
+  /** Server-side switch: also enables launcher debug mode. */
+  debug?: boolean,
 }
 
 const VARIANTS = [
