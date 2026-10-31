@@ -19,7 +19,9 @@ tauri-build = { version = "2.5.6", features = [] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.10.3", features = ["devtools", "tray-icon"] }
+# Pinned: the npm @tauri-apps/api has no 2.12 yet, and the CLI rejects
+# a Rust crate whose minor differs from the JS package.
+tauri = { version = "=2.10.3", features = ["devtools", "tray-icon"] }
 tauri-plugin-log = "2"
 tauri-plugin-prevent-default = "4"
 reqwest = { version = "0.12", features = ["json", "stream"] }
