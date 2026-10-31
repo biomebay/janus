@@ -118,9 +118,9 @@ struct PidRecord {
 fn pid_alive(pid: u32) -> bool {
   // Runtime branch instead of #[cfg]: both paths are type-checked on every host.
   if cfg!(windows) {
-    let output = std::process::Command::new("tasklist")
-      .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-      .output();
+    let mut command = std::process::Command::new("tasklist");
+    crate::common::no_console(&mut command);
+    let output = command.args(["/FI", &format!("PID eq {pid}"), "/NH"]).output();
 
     output
       .map(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
@@ -140,8 +140,10 @@ fn pid_alive(pid: u32) -> bool {
 fn process_start_token(pid: u32) -> Option<String> {
   let output = if cfg!(windows) {
     let script = format!("(Get-Process -Id {pid}).StartTime.ToUniversalTime().ToString('o')");
-    std::process::Command::new("powershell")
-      .args(["-NoProfile", "-Command", &script])
+    let mut command = std::process::Command::new("powershell");
+    crate::common::no_console(&mut command);
+    command
+      .args(["-NoProfile", "-NonInteractive", "-Command", &script])
       .output()
   } else {
     std::process::Command::new("ps")
@@ -198,9 +200,9 @@ fn running_pid() -> Option<u32> {
 
 fn terminate(pid: u32) {
   if cfg!(windows) {
-    let _ = std::process::Command::new("taskkill")
-      .args(["/PID", &pid.to_string(), "/F"])
-      .status();
+    let mut command = std::process::Command::new("taskkill");
+    crate::common::no_console(&mut command);
+    let _ = command.args(["/PID", &pid.to_string(), "/F"]).status();
   } else {
     let _ = std::process::Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
   }
@@ -233,7 +235,9 @@ pub fn kill_game(app: AppHandle) -> Result<(), String> {
     if pid_alive(pid) {
       crate::diag::warn(format!("game pid={pid} ignored TERM, killing"));
       if cfg!(windows) {
-        let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status();
+        let mut command = std::process::Command::new("taskkill");
+        crate::common::no_console(&mut command);
+        let _ = command.args(["/PID", &pid.to_string(), "/F"]).status();
       } else {
         let _ = std::process::Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
       }
@@ -691,7 +695,9 @@ fn launch_game(
   // breaks on macOS, where the game directory lives under "Application Support".
   let classpath = build_classpath(game_dir, client);
 
-  let version = std::process::Command::new("java")
+  let mut version_command = std::process::Command::new("java");
+  crate::common::no_console(&mut version_command);
+  let version = version_command
     .arg("-version")
     .output()
     .map_err(|e| format!("Java не найдена в PATH (нужен JDK 17+): {e}"))?;
@@ -705,6 +711,7 @@ fn launch_game(
   crate::diag::info(format!("java: {version_line}"));
 
   let mut command = std::process::Command::new("java");
+  crate::common::no_console(&mut command);
   command
     .current_dir(game_dir)
     .arg(format!("-Xmx{ram_mb}m"))

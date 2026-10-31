@@ -66,6 +66,23 @@ pub async fn http_get(url: &str) -> Result<reqwest::Response, String> {
     .map_err(|e| crate::diag::describe_reqwest(url, &e))
 }
 
+/// Hides the console window a child process would otherwise spawn on Windows.
+/// The launcher runs as a GUI app, so every helper (tasklist, taskkill,
+/// powershell, java) would flash a cmd window without this flag.
+pub fn no_console(command: &mut std::process::Command) {
+  #[cfg(target_os = "windows")]
+  {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+  }
+
+  #[cfg(not(target_os = "windows"))]
+  {
+    let _ = command;
+  }
+}
+
 /// Launcher config directory: holds config.json and settings.json, independent
 /// of where the game itself is installed.
 pub fn launcher_dir() -> PathBuf {

@@ -81,13 +81,22 @@ pub fn settings_game_dir_open() -> Result<(), String> {
   let dir = get_game_dir();
   fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-  let status = if cfg!(target_os = "macos") {
-    std::process::Command::new("open").arg(&dir).status()
+  let mut command = if cfg!(target_os = "macos") {
+    let mut command = std::process::Command::new("open");
+    command.arg(&dir);
+    command
   } else if cfg!(target_os = "windows") {
-    std::process::Command::new("explorer").arg(&dir).status()
+    let mut command = std::process::Command::new("explorer");
+    crate::common::no_console(&mut command);
+    command.arg(&dir);
+    command
   } else {
-    std::process::Command::new("xdg-open").arg(&dir).status()
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(&dir);
+    command
   };
+
+  let status = command.status();
 
   status.map_err(|e| format!("Не удалось открыть {}: {e}", dir.display()))?;
   Ok(())
