@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { resolveVersion } from "./version";
+import { collectNotes } from "./changelog";
 import type { Arch, Channel, Target } from "./types";
 import { publish } from "./publish/s3";
 import { buildMacos } from "./targets/macos";
@@ -29,6 +30,7 @@ function usage() {
   --channel dev|prod            release channel (default: dev)
   --arch arm64|x64|universal    macOS architecture (default: arm64)
   --version X.Y.Z               override the version (default: git tag)
+  --notes "text"                release notes (default: generated from git)
   --notes "text"                release notes for latest.json
   --publish                     upload artifacts to the releases bucket
   --dry-run                     print the plan without building or uploading
@@ -87,7 +89,9 @@ if (!dryRun) {
   }
 }
 
-const options = { target, channel, version, arch, debug, dryRun, notes: values.notes };
+const notes = values.notes ?? await collectNotes(version);
+
+const options = { target, channel, version, arch, debug, dryRun, notes };
 const artifacts = target === "macos" ? await buildMacos(options) : await buildWindows(options);
 
 for (const artifact of artifacts) {

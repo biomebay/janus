@@ -1,6 +1,6 @@
 import { useCtx } from "@reatom/npm-solid-js"
 import { $appearance } from "./appearance.model"
-import { appState } from "../app.model"
+import { $appState } from "../app.model"
 import { PackChip } from "./pack"
 import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer"
 import { Label } from "../ui/label"
@@ -8,6 +8,8 @@ import { Slider, SliderFill, SliderLabel, SliderThumb, SliderTrack } from "../ui
 import { Component, For, JSX, Show, splitProps } from "solid-js"
 import { $settings, SYSTEM_EVENTS } from "./settings.model"
 import { $content, $game, $serverStatus } from "./main.model"
+import { m } from "../../paraglide/messages"
+import { getLocale, setLocale } from "../../paraglide/runtime"
 import { Button } from "../ui/button"
 import { tv, VariantProps } from "tailwind-variants"
 import { cn } from "../lib/cn"
@@ -45,16 +47,17 @@ const SelectTargetButton: Component<SelectTargetButtonProps> = (props) => {
   )
 }
 
-const bgIsActive = (id: number) => atom((ctx) => ctx.spy($appearance.bgImg).id === id)
+const $bgIsActive = (id: number) => atom((ctx) => ctx.spy($appearance.bgImg).id === id)
 
 export const Settings = () => {
   const ctx = useCtx()
   const backgrounds = useAtomAccessor($settings.background.fetch.dataAtom)
   const isOpen = useAtomAccessor($settings.isOpen);
-  const version = useAtomAccessor(appState.version)
-  const channel = useAtomAccessor(appState.channel)
+  const version = useAtomAccessor($appState.version)
+  const channel = useAtomAccessor($appState.channel)
   const ram = useAtomAccessor($settings.ram);
   const gameDir = useAtomAccessor($settings.gameDir);
+  const javaPath = useAtomAccessor($settings.javaPath);
   const debug = useAtomAccessor($settings.debug);
   const gamePid = useAtomAccessor($game.pid);
   const servers = useAtomAccessor($serverStatus.fetch.dataAtom);
@@ -65,7 +68,7 @@ export const Settings = () => {
       <DrawerTrigger class="z-60 relative pointer-events-auto">
         <div class='flex bg-white/10 h-8 rounded-xl hover:bg-white/20 px-3 py-1 cursor-pointer'>
           <p class="leading-6 select-none text-4 font-semibold text-white">
-            {isOpen() ? "Назад" : "Настройки"}
+            {isOpen() ? m.nav_back() : m.nav_settings()}
           </p>
         </div>
       </DrawerTrigger>
@@ -73,7 +76,7 @@ export const Settings = () => {
         <div class="m-auto flex flex-col items-center gap-12 w-[60%]">
           <div class="flex flex-col gap-2 w-full">
             <Label class="text-white text-xl font-medium">
-              Игра
+              {m.settings_game()}
             </Label>
             <div class="flex flex-col items-center w-full">
               <Slider
@@ -90,7 +93,7 @@ export const Settings = () => {
                 </SliderTrack>
                 <div class="flex items-center w-full justify-between">
                   <SliderLabel as="p" class="text-white text-xl font-medium">
-                    RAM для игры
+                    {m.settings_ram()}
                   </SliderLabel>
                   <p>{ram()} MB</p>
                 </div>
@@ -98,9 +101,9 @@ export const Settings = () => {
             </div>
             <div class="flex flex-col gap-2 w-full pt-4">
               <div class="flex items-center w-full justify-between gap-2">
-                <p class="text-white text-xl font-medium">Папка игры</p>
+                <p class="text-white text-xl font-medium">{m.settings_game_dir()}</p>
                 <Button class="h-9 px-4" onClick={() => $settings.gameDirOpen(ctx)}>
-                  Открыть
+                  {m.settings_open()}
                 </Button>
               </div>
               <div class="flex gap-2 w-full">
@@ -111,20 +114,35 @@ export const Settings = () => {
                   onInput={(e) => $settings.gameDir(ctx, e.currentTarget.value)}
                 />
                 <Button class="h-10 px-4" onClick={() => $settings.gameDirSet(ctx, gameDir())}>
-                  Сохранить
+                  {m.settings_save()}
                 </Button>
               </div>
+            </div>
+            <div class="flex flex-col gap-2 w-full pt-4">
+              <p class="text-white text-xl font-medium">{m.settings_java()}</p>
+              <div class="flex gap-2 w-full">
+                <input
+                  class="flex-1 bg-neutral-700 rounded-xl px-3 py-2 text-white text-sm outline-none"
+                  value={javaPath()}
+                  spellcheck={false}
+                  onInput={(e) => $settings.javaPath(ctx, e.currentTarget.value)}
+                />
+                <Button class="h-10 px-4" onClick={() => $settings.javaSet(ctx, javaPath())}>
+                  {m.settings_save()}
+                </Button>
+              </div>
+              <p class="text-xs text-white/50">{m.settings_java_hint()}</p>
             </div>
           </div>
           <div class="flex flex-col gap-2 w-full">
             <Label class="text-white text-xl font-medium">
-              Фон лаунчера
+              {m.settings_background()}
             </Label>            <div class="flex items-center flex-wrap justify-start w-full gap-2">
               <Show when={backgrounds()}>
                 {(data) => (
                   <For each={data()}>
                     {(bg) => {
-                      const isActive = useAtomAccessor(bgIsActive(bg.id))
+                      const isActive = useAtomAccessor($bgIsActive(bg.id))
                       return (
                         <SelectTargetButton variant={isActive() ? "active" : "default"} onClick={() => $settings.background.select(ctx, bg.id)}>
                           <img src={bg.url} alt={bg.title} loading="lazy" class="object-cover h-full w-full" />
@@ -138,7 +156,25 @@ export const Settings = () => {
           </div>
           <div class="flex flex-col gap-2 w-full">
             <Label class="text-white text-xl font-medium">
-              Прочее
+              {m.settings_locale()}
+            </Label>
+            <div class="flex gap-2">
+              <For each={["ru", "en"] as const}>
+                {(locale) => (
+                  <Button
+                    class="h-9 px-4 uppercase"
+                    variant={getLocale() === locale ? "success" : "default"}
+                    onClick={() => setLocale(locale)}
+                  >
+                    {locale}
+                  </Button>
+                )}
+              </For>
+            </div>
+          </div>
+          <div class="flex flex-col gap-2 w-full">
+            <Label class="text-white text-xl font-medium">
+              {m.settings_misc()}
             </Label>
             <div class="grid grid-cols-2 auto-rows-auto w-full gap-2">
               <For each={SYSTEM_EVENTS}>
@@ -153,20 +189,21 @@ export const Settings = () => {
           <div class="flex flex-col gap-2 w-full">
             <div class="flex items-center justify-between w-full">
               <Label class="text-white text-xl font-medium">
-                Отладка
+                {m.settings_debug()}
               </Label>
               <Button class="h-9 px-4" onClick={() => $settings.debug(ctx, !debug())}>
-                {debug() ? "Выключить" : "Включить"}
+                {debug() ? m.settings_disable() : m.settings_enable()}
               </Button>
             </div>
             <Show when={debug()}>
               <div class="flex flex-col gap-2 w-full text-[12px] text-white/70">
                 <p>build: {version()} ({channel()})</p>
                 <p>game dir: {gameDir()}</p>
+                <p>java: {javaPath()}</p>
                 <p>game pid: {gamePid() ?? "—"}</p>
-                <p class="pt-2 text-white/50">content bundles</p>
+                <p class="pt-2 text-white/50">{m.settings_debug_bundles()}</p>
                 <pre class="bg-black/50 p-2 max-h-32 overflow-auto whitespace-pre-wrap">{JSON.stringify(bundles(), null, 2)}</pre>
-                <p class="pt-2 text-white/50">server status (raw)</p>
+                <p class="pt-2 text-white/50">{m.settings_debug_servers()}</p>
                 <pre class="bg-black/50 p-2 max-h-56 overflow-auto whitespace-pre-wrap">{JSON.stringify(servers(), null, 2)}</pre>
                 <div class="pt-2">
                   <PackChip />
@@ -176,7 +213,7 @@ export const Settings = () => {
           </div>
           <div class="flex items-center gap-2 w-full">
             <Label class="text-white text-xl font-medium">
-              Версия
+              {m.settings_version()}
             </Label>
             <div class="flex items-center justify-center bg-neutral-700 rounded-xl px-3 py-1">
               <p class="text-[14px]">

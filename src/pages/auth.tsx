@@ -8,6 +8,7 @@ import { Message } from "../shared/ui/message"
 import { BASE_BACKGROUND_IMG } from "../shared/const"
 import { Background } from "../shared/ui/background"
 import { useAtomAccessor } from "../shared/lib/utils"
+import { m } from "../paraglide/messages"
 
 interface AuthFormElements extends HTMLFormControlsCollection {
   nickname: HTMLInputElement;
@@ -38,14 +39,14 @@ const AuthBasicForm = () => {
   return (
     <form onSubmit={handleSubmit} class="flex flex-col items-center gap-8 w-full">
       <p class="text-white text-2xl font-semibold leading-6 text-center">
-        Авторизация
+        {m.auth_title()}
       </p>
       <div class="flex flex-col items-center w-full gap-2">
         <TextField class="w-2/3">
           <TextFieldInput
             required
             name="nickname"
-            placeholder="Никнейм"
+            placeholder={m.auth_nickname()}
           />
         </TextField>
         <TextField class="w-2/3">
@@ -53,13 +54,13 @@ const AuthBasicForm = () => {
             required
             type="password"
             name="password"
-            placeholder="Пароль"
+            placeholder={m.auth_password()}
           />
         </TextField>
       </div>
       <div class="flex flex-col w-full gap-2 items-center">
         <Button disabled={isDisabled().isPending} type="submit" variant="success" class="w-2/3">
-          Вход
+          {m.auth_submit()}
         </Button>
         <Show when={basicMsg()}>
           {(msg) => (
@@ -84,7 +85,7 @@ const AuthVariants = () => {
       <div class="flex items-center justify-between w-2/3 *:w-1/3!">
         <Separator />
         <p class="text-neutral-300 text-[14px] w-full text-center leading-5 text-nowrap">
-          А также
+          {m.auth_also()}
         </p>
         <Separator />
       </div>
@@ -112,7 +113,7 @@ const AuthQR = () => (
       <span class="text-neutral-400 text-[13px]">QR</span>
     </div>
     <span class="text-center text-neutral-400 text-[14px] leading-5">
-      Вход по QR-коду появится позже
+      {m.auth_qr_soon()}
     </span>
   </div>
 )
@@ -120,13 +121,13 @@ const AuthQR = () => (
 const AuthGame = () => (
   <div class="flex flex-col items-center gap-4 w-full">
     <p class="text-white leading-6 text-center text-lg">
-      Вход через игру появится позже
+      {m.auth_game_soon()}
     </p>
     <TextField class="w-2/3">
-      <TextFieldInput placeholder="Код" disabled />
+      <TextFieldInput placeholder={m.auth_code()} disabled />
     </TextField>
     <Button class="w-2/3" disabled>
-      Отправить код
+      {m.auth_send_code()}
     </Button>
   </div>
 )
@@ -138,7 +139,7 @@ export const Auth = () => {
     <div data-tauri-drag-region class="flex items-center relative h-full justify-center w-full">
       <Background imgUrl={BASE_BACKGROUND_IMG} />
       <div class="flex flex-col items-center bg-neutral-900 gap-8 px-4 py-10 rounded-xl w-[50%] rounded-xl">
-        <Switch fallback={<div>Ошибка: вариант не выбран</div>}>
+        <Switch fallback={<div>{m.auth_variant_missing()}</div>}>
           <Match when={variant() === 'basic'}>
             <AuthBasicForm />
           </Match>

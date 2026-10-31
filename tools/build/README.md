@@ -34,6 +34,15 @@ fasberry/<channel>/<version>/<platform>/<file>.sha256
 fasberry/<channel>/latest.json
 ```
 
+Release notes are generated from git (`git log <prev-tag>..HEAD`) unless
+`--notes` is passed, and stored per version:
+
+```
+fasberry/<channel>/<version>/notes.md
+```
+
+On a tag push CI also creates a GitHub Release with the same notes.
+
 `latest.json` follows the Tauri updater schema; `signature` stays empty until
 signing keys are configured, which is fine while updater is disabled.
 

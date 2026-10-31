@@ -1,10 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { Icon } from "../shared/ui/icon";
 import {
-  applyProgress, cancelPlay, dwnldState, $content, $game, $playTarget, $selectedServer, $serverStatus,
+  applyProgress, cancelPlay, $dwnld, $content, $game, $playTarget, $selectedServer, $serverStatus,
   startPlay, StatusPayload, type ProgressPayload
 } from "../shared/components/main.model";
-import { $pack, $packState, packUpdatingAtom } from "../shared/components/pack.model";
+import { $pack, $packState, $packUpdating } from "../shared/components/pack.model";
 import { formatBytes, formatEta } from "../shared/lib/format";
 import { useCtx } from "@reatom/npm-solid-js";
 import { Component, createEffect, For, onCleanup, onMount, Show } from "solid-js";
@@ -12,10 +12,11 @@ import { $newsLatest } from "../shared/components/news.model";
 import { NewsListCard } from "./news";
 import { Button } from "../shared/ui/button";
 import { useAtomAccessor } from "../shared/lib/utils";
+import { m } from "../paraglide/messages";
 
 const Play = () => {
   const ctx = useCtx()
-  const isDownloading = useAtomAccessor(dwnldState.isActive)
+  const isDownloading = useAtomAccessor($dwnld.isActive)
   const gamePid = useAtomAccessor($game.pid)
   const target = useAtomAccessor($playTarget)
 
@@ -54,7 +55,7 @@ const Play = () => {
           onClick={() => $game.kill(ctx)}
         >
           <p class="text-xl text-white font-semibold uppercase">
-            Выйти из игры
+            {m.main_exit_game()}
           </p>
         </Button>
       </Show>
@@ -75,7 +76,7 @@ const Play = () => {
 const PackRefresh = () => {
   const ctx = useCtx()
   const check = useAtomAccessor($packState.check)
-  const updating = useAtomAccessor(packUpdatingAtom)
+  const updating = useAtomAccessor($packUpdating)
 
   const isCurrent = () => check()?.status === "current"
 
@@ -89,19 +90,21 @@ const PackRefresh = () => {
 
   const title = () => {
     const state = check()
-    if (updating()) return "Обновляем ресурс-пак…"
-    if (!state) return "Проверяем ресурс-пак…"
+    if (updating()) return m.main_pack_updating()
+    if (!state) return m.main_pack_checking()
 
     const since = installedAt()
-    const when = since ? ` (обновлён ${new Date(since * 1000).toLocaleString()})` : ""
+    const when = since
+      ? m.main_pack_since({ date: new Date(since * 1000).toLocaleString() })
+      : ""
 
-    if (state.status === "current") return `Ресурс-пак актуален${when}`
+    if (state.status === "current") return m.main_pack_current({ since: when })
     if (state.status === "outdated") {
       return state.currentVersion
-        ? `Доступно обновление ресурс-пака${when}`
-        : "Ресурс-пак не установлен"
+        ? m.main_pack_update_available({ since: when })
+        : m.main_pack_missing()
     }
-    return "Статус ресурс-пака недоступен"
+    return m.main_pack_unknown()
   }
 
   return (
@@ -121,19 +124,19 @@ const PackRefresh = () => {
 
 const PlayButton = () => {
   const ctx = useCtx()
-  const isDownloading = useAtomAccessor(dwnldState.isActive)
+  const isDownloading = useAtomAccessor($dwnld.isActive)
   const contentState = useAtomAccessor($content.state)
 
   const label = () => {
-    if (isDownloading()) return "Загрузка..."
+    if (isDownloading()) return m.main_loading()
 
     switch (contentState()) {
       case "missing":
-        return "Установить"
+        return m.main_install()
       case "outdated":
-        return "Обновить"
+        return m.main_update()
       default:
-        return "Играть"
+        return m.main_play()
     }
   }
 
@@ -166,12 +169,12 @@ const PercentLine: Component<{ percent: number }> = (props) => {
 }
 
 const DownloadResult = () => {
-  const isDownloading = useAtomAccessor(dwnldState.isActive)
-  const percent = useAtomAccessor(dwnldState.percent)
-  const msg = useAtomAccessor(dwnldState.msg)
-  const received = useAtomAccessor(dwnldState.received)
-  const total = useAtomAccessor(dwnldState.total)
-  const bytesPerSecond = useAtomAccessor(dwnldState.bytesPerSecond)
+  const isDownloading = useAtomAccessor($dwnld.isActive)
+  const percent = useAtomAccessor($dwnld.percent)
+  const msg = useAtomAccessor($dwnld.msg)
+  const received = useAtomAccessor($dwnld.received)
+  const total = useAtomAccessor($dwnld.total)
+  const bytesPerSecond = useAtomAccessor($dwnld.bytesPerSecond)
   const ctx = useCtx();
 
   onMount(() => {
@@ -191,7 +194,7 @@ const DownloadResult = () => {
   });
 
   const speed = () => bytesPerSecond()
-    ? `${formatBytes(bytesPerSecond())}/с`
+    ? m.unit_per_second({ value: formatBytes(bytesPerSecond()) })
     : null
   const eta = () => {
     if (!total() || !received() || !bytesPerSecond()) return null
@@ -212,7 +215,7 @@ const DownloadResult = () => {
             {speed() ?? ""}
           </span>
           <Show when={eta()}>
-            <span>осталось ~{eta()}</span>
+            <span>{m.download_eta({ eta: eta()! })}</span>
           </Show>
         </div>
       </div>
@@ -242,7 +245,7 @@ const ServerDesc = () => {
       {(data) => (
         <div class="flex rounded-2xl p-4 overflow-hidden bg-neutral-900 h-full w-2/5">
           <p class="text-white text-lg leading-6 font-medium tracking-normal">
-            {data().description ?? "Описания нет"}
+            {data().description ?? m.main_no_description()}
           </p>
         </div>
       )}
@@ -290,11 +293,11 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
           {props.fullname}
         </p>
         <p class="font-medium">
-          {props.available ? `${props.online} играют` : "Недоступен"}
+          {props.available ? m.main_server_players({ count: props.online }) : m.main_server_offline()}
         </p>
         <Show when={props.available && contentState() !== "ready"}>
           <p class="text-xs uppercase text-amber-400">
-            {contentState() === "outdated" ? "Нужно обновить" : "Не установлен"}
+            {contentState() === "outdated" ? m.main_content_outdated() : m.main_content_missing()}
           </p>
         </Show>
       </div>
@@ -306,7 +309,7 @@ const ServersList = () => {
   const servers = useAtomAccessor($serverStatus.fetch.dataAtom)
 
   return (
-    <div class="flex flex-col min-h-0 scrollable gap-4 h-full w-[20%] overflow-y-auto">
+    <div class="flex flex-col min-h-0 scrollable gap-4 h-full w-[20%] min-w-[220px] overflow-y-auto">
       <Show when={servers()}>
         {(data) => (
           <For each={Object.entries(data().servers!)}>
@@ -344,7 +347,7 @@ export const Main = () => {
   return (
     <div class="flex items-start gap-4 relative h-full justify-center w-full">
       <ServersList />
-      <div class="flex flex-col gap-6 w-[80%] h-full justify-end">
+      <div class="flex flex-col gap-6 flex-1 min-w-0 h-full justify-end">
         <div class="flex w-full gap-4 h-full">
           <ServerDesc />
           <LatestNews />

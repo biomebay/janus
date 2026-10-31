@@ -14,6 +14,8 @@ fn ensure_dir() {
     if let Some(parent) = log_path().parent() {
       let _ = fs::create_dir_all(parent);
     }
+
+    crate::common::rotate_log(&log_path(), 5 * 1024 * 1024);
   });
 }
 

@@ -4,6 +4,7 @@ import { News } from "./pages/news";
 import { Ctx } from "@reatom/core";
 import { Auth } from "./pages/auth";
 import { MainLayout } from "./shared/components/layout";
+import { m } from "./paraglide/messages"
 
 type SolidLoadArgs = Parameters<Exclude<RouteDefinition['preload'], undefined>>[0];
 
@@ -26,7 +27,7 @@ export const ROUTES: AppRoute[] = [
         component: Main,
         metadata: {
           origin: "main",
-          title: "Главная"
+          title: m.nav_main()
         },
       },
       {
@@ -34,7 +35,7 @@ export const ROUTES: AppRoute[] = [
         component: () => <News />,
         metadata: {
           origin: "news",
-          title: "Новости"
+          title: m.nav_news()
         }
       },
     ]
@@ -44,7 +45,7 @@ export const ROUTES: AppRoute[] = [
     component: () => <Auth />,
     metadata: {
       origin: "auth",
-      title: "Авторизация",
+      title: m.nav_auth(),
     }
   }
 ]

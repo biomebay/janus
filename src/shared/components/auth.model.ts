@@ -3,6 +3,7 @@ import { action, atom } from "@reatom/core";
 import { withAssign } from "@reatom/primitives";
 import { withReset } from "@reatom/lens"
 import { invoke } from "@tauri-apps/api/core"
+import { m } from "../../paraglide/messages"
 
 type AuthVariant = "basic" | "qr" | "game";
 
@@ -14,9 +15,9 @@ export type AuthSession = {
 }
 
 const VARIANTS = [
-  { title: "По паролю", origin: "basic", event: () => { } },
-  { title: "По QR-коду", origin: "qr", event: () => { } },
-  { title: "Через игру", origin: "game", event: () => { } },
+  { title: m.auth_variant_basic(), origin: "basic", event: () => { } },
+  { title: m.auth_variant_qr(), origin: "qr", event: () => { } },
+  { title: m.auth_variant_game(), origin: "game", event: () => { } },
 ] as const
 
 function persistSession(session: AuthSession) {
@@ -53,7 +54,7 @@ export const $auth = atom(null, "auth").pipe(
     basic: atom(null, `${name}.basic`).pipe(
       withAssign((_, name) => ({
         validate: reatomAsync(async (ctx, pd: { nickname: string, password: string }) => {
-          $auth.basic.msg(ctx, { value: "Проверяем..." })
+          $auth.basic.msg(ctx, { value: m.auth_checking() })
 
           try {
             const session = await ctx.schedule(() =>
@@ -61,7 +62,7 @@ export const $auth = atom(null, "auth").pipe(
             )
 
             persistSession(session)
-            $auth.basic.msg(ctx, { value: "Входим в сеанс...", type: "success" })
+            $auth.basic.msg(ctx, { value: m.auth_entering(), type: "success" })
             window.location.href = "/"
 
             return session
@@ -69,8 +70,8 @@ export const $auth = atom(null, "auth").pipe(
             const message = String(e)
             $auth.basic.msg(ctx, {
               value: message.includes("PASSWORD_OR_LOGIN_INCORRECT") || message.includes("NOT_EXISTS")
-                ? "Пароль или никнейм неправильный"
-                : `Не удалось войти: ${message}`,
+                ? m.auth_bad_credentials()
+                : m.auth_failed({ error: message }),
               type: "error",
             })
             return null

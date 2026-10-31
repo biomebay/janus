@@ -4,6 +4,7 @@ import svg from '@neodx/svg/vite';
 import solidPlugin from 'vite-plugin-solid';
 import devtools from 'solid-devtools/vite';
 import { analyzer } from 'vite-bundle-analyzer'
+import { paraglideVitePlugin } from "@inlang/paraglide-js"
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -16,6 +17,15 @@ const CHUNK_MAP: Record<string, string[]> = {
 
 export default defineConfig(async () => ({
   plugins: [
+    paraglideVitePlugin({
+      project: "./project.inlang",
+      outdir: "./src/paraglide",
+      // Desktop app: persisted choice, then the OS/browser language
+      // (navigator.languages, the client-side equivalent of Accept-Language),
+      // then Russian as the base locale.
+      strategy: ["localStorage", "preferredLanguage", "baseLocale"],
+      emitTsDeclarations: true,
+    }),
     solidPlugin(),
     UnoCSS(),
     devtools(), 

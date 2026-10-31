@@ -19,7 +19,7 @@ pub fn is_cancelled() -> bool {
 
 pub fn ensure_not_cancelled() -> Result<(), String> {
   if is_cancelled() {
-    Err("Загрузка отменена".into())
+    Err(crate::tr!("Загрузка отменена", "Download cancelled").into())
   } else {
     Ok(())
   }
@@ -96,6 +96,10 @@ pub fn launcher_dir() -> PathBuf {
 struct LauncherConfig {
   #[serde(default)]
   game_dir: Option<String>,
+  #[serde(default)]
+  java_path: Option<String>,
+  #[serde(default)]
+  locale: Option<String>,
 }
 
 fn launcher_config_path() -> PathBuf {
@@ -140,6 +144,141 @@ pub fn get_game_dir() -> PathBuf {
     .unwrap_or_else(launcher_dir)
 }
 
+fn java_binary() -> &'static str {
+  if cfg!(windows) { "java.exe" } else { "java" }
+}
+
+fn java_candidates() -> Vec<PathBuf> {
+  let mut candidates = Vec::new();
+
+  if let Ok(home) = std::env::var("JAVA_HOME") {
+    candidates.push(Path::new(&home).join("bin").join(java_binary()));
+  }
+
+  let roots: Vec<PathBuf> = if cfg!(windows) {
+    ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+      .iter()
+      .filter_map(|name| std::env::var(name).ok())
+      .flat_map(|base| {
+        ["Java", "Eclipse Adoptium", "Eclipse Foundation", "Zulu", "Microsoft", "Amazon Corretto", "BellSoft"]
+          .iter()
+          .map(move |vendor| Path::new(&base).join(vendor))
+      })
+      .collect()
+  } else {
+    vec![
+      PathBuf::from("/Library/Java/JavaVirtualMachines"),
+      PathBuf::from("/opt/homebrew/opt"),
+      PathBuf::from("/usr/local/opt"),
+    ]
+  };
+
+  for root in roots {
+    let Ok(entries) = std::fs::read_dir(&root) else { continue };
+
+    for entry in entries.flatten() {
+      let base = entry.path();
+      // macOS bundles keep the binary under Contents/Home, Windows vendored JDKs
+      // put it in bin/ directly.
+      candidates.push(base.join("Contents/Home/bin").join(java_binary()));
+      candidates.push(base.join("bin").join(java_binary()));
+      candidates.push(base.join("Contents/Home/jre/bin").join(java_binary()));
+    }
+  }
+
+  candidates
+}
+
+/// Configured JRE, or the first usable one found on the machine.
+pub fn resolve_java() -> String {
+  if let Some(configured) = read_launcher_config().java_path {
+    if !configured.trim().is_empty() {
+      return configured;
+    }
+  }
+
+  java_candidates()
+    .into_iter()
+    .find(|path| path.is_file())
+    .map(|path| path.display().to_string())
+    .unwrap_or_else(|| "java".to_string())
+}
+
+/// Locale saved by the UI; Russian is the default.
+pub fn locale_setting() -> String {
+  read_launcher_config().locale.unwrap_or_else(|| "ru".to_string())
+}
+
+pub fn set_locale_setting(code: &str) -> Result<(), String> {
+  let mut config = read_launcher_config();
+  config.locale = Some(code.to_string());
+  write_launcher_config(&config)
+}
+
+/// Stores the JRE override. Empty path resets to auto-detection.
+pub fn set_java_path(raw: Option<&str>) -> Result<String, String> {
+  let mut config = read_launcher_config();
+
+  match raw.map(str::trim).filter(|value| !value.is_empty()) {
+    Some(value) => {
+      let path = expand_home(value);
+      if !path.is_file() {
+        return Err(format!("{}: {}", crate::tr!("Не найден файл", "File not found"), path.display()));
+      }
+      config.java_path = Some(path.display().to_string());
+      write_launcher_config(&config)?;
+      Ok(path.display().to_string())
+    }
+    None => {
+      config.java_path = None;
+      write_launcher_config(&config)?;
+      Ok(resolve_java())
+    }
+  }
+}
+
+/// Rejects manifest paths that could escape the game directory.
+pub fn safe_content_path(path: &str) -> bool {
+  !path.is_empty()
+    && !path.starts_with('/')
+    && !path.contains('\\')
+    && !path.contains(':')
+    && !path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+/// Free space on the filesystem holding `path`, in megabytes.
+pub fn free_disk_mb(path: &std::path::Path) -> Option<u64> {
+  let disks = sysinfo::Disks::new_with_refreshed_list();
+  let mut best: Option<(&std::path::Path, u64)> = None;
+
+  for disk in disks.list() {
+    let mount = disk.mount_point();
+
+    if path.starts_with(mount) {
+      let distance = mount.as_os_str().len();
+
+      if best.map_or(true, |(current, _)| distance > current.as_os_str().len()) {
+        best = Some((mount, disk.available_space()));
+      }
+    }
+  }
+
+  best.map(|(_, bytes)| bytes / 1024 / 1024)
+}
+
+/// Keeps a single previous copy when a log grows past `max_bytes`.
+pub fn rotate_log(path: &std::path::Path, max_bytes: u64) {
+  let Ok(meta) = std::fs::metadata(path) else { return };
+
+  if meta.len() <= max_bytes {
+    return;
+  }
+
+  let backup = path.with_extension("log.1");
+  let _ = std::fs::remove_file(&backup);
+  let _ = std::fs::rename(path, backup);
+}
+
 /// Stores the game directory override. Empty path resets to the default.
 pub fn set_game_dir(raw: Option<&str>) -> Result<PathBuf, String> {
   let mut config = read_launcher_config();
@@ -148,7 +287,7 @@ pub fn set_game_dir(raw: Option<&str>) -> Result<PathBuf, String> {
     Some(value) => {
       let dir = expand_home(value);
       std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("Не удалось создать {}: {e}", dir.display()))?;
+        .map_err(|e| format!("{} {}: {e}", crate::tr!("Не удалось создать", "Failed to create"), dir.display()))?;
       config.game_dir = Some(dir.display().to_string());
       dir
     }

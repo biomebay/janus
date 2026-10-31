@@ -40,7 +40,7 @@ where
       Err(error) => {
         last = Some(error);
         if attempt < ATTEMPTS {
-          emit(app, format!("{label}: повтор {attempt}/{ATTEMPTS}"), 0.0);
+          emit(app, format!("{label}: {} {attempt}/{ATTEMPTS}", crate::tr!("повтор", "retry")), 0.0);
           tokio::time::sleep(backoff(attempt)).await;
         }
       }
@@ -71,23 +71,23 @@ pub async fn download_verified(
           return Ok(());
         }
 
-        crate::diag::warn(format!("{url}: sha1 mismatch, перезагрузка"));
+        crate::diag::warn(format!("{url}: {}", crate::tr!("sha1 mismatch, перезагрузка", "sha1 mismatch, re-downloading")));
         let _ = std::fs::remove_file(path);
       }
       Err(error) => {
-        crate::diag::warn(format!("{url}: попытка {attempt}/{ATTEMPTS} не удалась: {error}"));
+        crate::diag::warn(format!("{url}: {} {attempt}/{ATTEMPTS}: {error}", crate::tr!("попытка не удалась", "attempt failed")));
         if attempt == ATTEMPTS {
-          crate::diag::error(format!("{url}: сдался после {ATTEMPTS} попыток: {error}"));
+          crate::diag::error(format!("{url}: {} {ATTEMPTS}: {error}", crate::tr!("сдался после попыток", "giving up after attempts")));
           return Err(error);
         }
       }
     }
 
     if attempt < ATTEMPTS {
-      emit(app, format!("Повтор загрузки {attempt}/{ATTEMPTS}"), 0.0);
+      emit(app, format!("{} {attempt}/{ATTEMPTS}", crate::tr!("Повтор загрузки", "Retry download")), 0.0);
       tokio::time::sleep(backoff(attempt)).await;
     }
   }
 
-  Err(format!("{url}: не удалось скачать после {ATTEMPTS} попыток"))
+  Err(format!("{url}: {} {ATTEMPTS}", crate::tr!("не удалось скачать после попыток", "failed to download after attempts")))
 }

@@ -105,6 +105,10 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
 
   if (options.dryRun) return;
 
+  const notesKey = `${prefix}/notes.md`;
+  await client.write(notesKey, `${options.notes ?? ""}\n`, { type: "text/markdown" });
+  console.log(`[publish] notes -> ${notesKey}`);
+
   const latestKey = `fasberry/${options.channel}/latest.json`;
   const previous = await client.file(latestKey).json<LatestJson>().catch(() => null);
 

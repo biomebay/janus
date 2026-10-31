@@ -4,6 +4,7 @@ import { LoaderSpin } from "../shared/ui/loader";
 import { $news, NewsPayload, $newsState } from "../shared/components/news.model";
 import { open } from '@tauri-apps/plugin-shell';
 import { useAtomAccessor } from "../shared/lib/utils";
+import { m } from "../paraglide/messages";
 
 export const NewsListCard: Component<NewsPayload> = (props) => {
   return (
@@ -23,7 +24,7 @@ export const NewsListCard: Component<NewsPayload> = (props) => {
           class='w-fit text-[14px] text-neutral-400 font-semibold cursor-pointer hover:underline'
           onClick={() => open(`${import.meta.env.VITE_APP_URL}/news/${props.id}`)}
         >
-          подробнее
+          {m.news_read_more()}
         </button>
       </div>
     </div>

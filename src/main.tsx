@@ -7,16 +7,18 @@ import { reatomContext, useAtom } from '@reatom/npm-solid-js'
 import { Router } from "@solidjs/router";
 import { Wrapper } from './shared/components/layout';
 import { Component, ParentComponent } from 'solid-js';
-import { appState, globalState, app } from './shared/app.model';
+import { $appState, $globalState, $app } from './shared/app.model';
 import { LoaderSpin } from './shared/ui/loader';
 import { Toaster } from './shared/ui/sonner';
+import { invoke } from '@tauri-apps/api/core';
+import { getLocale } from './paraglide/runtime';
 
 const ReatomWrapper: ParentComponent<{ ctx: Ctx }> = (props) => 
   <reatomContext.Provider value={props.ctx}>{props.children}</reatomContext.Provider>
 
 const RouterEntry = () => {
-  const [isLoading] = useAtom(appState.isLoading);
-  const [routes] = useAtom(appState.routes)
+  const [isLoading] = useAtom($appState.isLoading);
+  const [routes] = useAtom($appState.routes)
 
   return (
     <Show when={!isLoading()} fallback={<LoaderSpin />}>
@@ -37,6 +39,9 @@ const Entrypoint: Component<{ ctx: Ctx }> = (props) => (
 async function start() {
   const ctx = createCtx()
 
+  // Rust keeps its own small catalog; it needs the locale the UI resolved.
+  invoke("settings_locale_set", { locale: getLocale() }).catch(() => undefined)
+
   // Decide the entry route before the first render: the loader is shown until
   // the session check finishes, so nothing flashes behind it.
   if (!localStorage.getItem("isAuthed")) {
@@ -47,9 +52,9 @@ async function start() {
     await import("solid-devtools")
   }
 
-  app.init(ctx);
+  $app.init(ctx);
   
   render(() => <Entrypoint ctx={ctx} />, document.getElementById('root')!)
-  globalState.isInited(ctx, true);
+  $globalState.isInited(ctx, true);
 }
 start().catch((e) => console.error("Failed to start app:", e))

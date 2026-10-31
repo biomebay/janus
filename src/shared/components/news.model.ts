@@ -3,6 +3,7 @@ import { atom } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
 import { client } from "../lib/client"
 import { toast } from "solid-sonner"
+import { m } from "../../paraglide/messages"
 
 export type NewsPayload = { id: string, imageUrl: string, title: string }
 
@@ -29,7 +30,7 @@ export const $news = atom(null, "news").pipe(
   }))
 )
 $news.fetch.onReject.onCall((_ctx, e) => {
-  toast.error(`Новости: ${e}`)
+  toast.error(m.toast_news_error({ error: String(e) }))
 })
 
 export const $newsLatest = atom((ctx) => {

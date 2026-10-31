@@ -5,17 +5,18 @@ import { Button } from "../ui/button";
 import { Icon } from "../ui/icon"
 import { formatBytes } from "../lib/format"
 import {
-  $pack, packCheckingAtom, $packLabel, $packOutdated, $packState, packUpdatingAtom,
+  $pack, $packChecking, $packLabel, $packOutdated, $packState, $packUpdating,
   type PackProgressPayload,
 } from "./pack.model";
 import { useAtomAccessor } from "../lib/utils";
+import { m } from "../../paraglide/messages"
 
 export const PackChip: Component = () => {
   const ctx = useCtx();
   const label = useAtomAccessor($packLabel);
   const outdated = useAtomAccessor($packOutdated);
-  const isUpdating = useAtomAccessor(packUpdatingAtom);
-  const isChecking = useAtomAccessor(packCheckingAtom);
+  const isUpdating = useAtomAccessor($packUpdating);
+  const isChecking = useAtomAccessor($packChecking);
   const progress = useAtomAccessor($packState.progress);
 
   onMount(() => {
@@ -42,10 +43,10 @@ export const PackChip: Component = () => {
         ? `${formatBytes(p.received)} / ${formatBytes(p.total)}`
         : formatBytes(p.received);
       const speed = p.bytesPerSecond
-        ? ` · ${(p.bytesPerSecond / (1024 ** 2)).toFixed(1)} МБ/с`
+        ? m.pack_speed({ speed: (p.bytesPerSecond / (1024 ** 2)).toFixed(1) })
         : "";
 
-      return `Обновление: ${size}${speed}`;
+      return m.pack_updating_progress({ size, speed });
     }
 
     return label();
@@ -66,7 +67,7 @@ export const PackChip: Component = () => {
           disabled={isUpdating()}
           onClick={() => $pack.update(ctx)}
         >
-          Обновить
+          {m.main_update()}
         </Button>
       </Show>
     </div>

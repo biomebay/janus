@@ -39,7 +39,9 @@ pub enum PackCheckState {
     current_version: Option<String>,
     current_installed_at: Option<u64>,
   },
-  Unknown { reason: String },
+  // Unused: the frontend builds the "unknown" state itself when the request
+  // fails, Rust never returns it.
+  // Unknown { reason: String },
 }
 
 #[derive(Deserialize)]
@@ -88,12 +90,12 @@ fn read_meta(path: &std::path::Path) -> Option<PackMeta> {
 }
 
 async fn fetch_manifest(app: &AppHandle) -> Result<Manifest, String> {
-  crate::retry::with_retry(app, "Манифест контента", || Box::pin(async {
+  crate::retry::with_retry(app, crate::tr!("Манифест контента", "Content manifest"), || Box::pin(async {
     let response = crate::common::http_get(CONTENT_MANIFEST_URL).await?;
 
     if response.status().as_u16() == 401 {
       let _ = crate::auth::delete_token();
-      return Err("Сессия истекла, войдите заново".to_string());
+      return Err(crate::tr!("Сессия истекла, войдите заново", "Session expired, please sign in again").to_string());
     }
 
     response
@@ -102,7 +104,7 @@ async fn fetch_manifest(app: &AppHandle) -> Result<Manifest, String> {
       .json::<ApiEnvelope<Manifest>>()
       .await
       .map(|envelope| envelope.data)
-      .map_err(|e| format!("Манифест контента: {e}"))
+      .map_err(|e| format!("{}: {e}", crate::tr!("Манифест контента", "Content manifest")))
   }))
   .await
 }
@@ -127,13 +129,13 @@ async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(S
         .find(|file| file.path == fallback)
         .map(|file| file.path.clone())
     })
-    .ok_or("Манифест не содержит ресурс-пак")?;
+    .ok_or(crate::tr!("Манифест не содержит ресурс-пак", "Manifest has no resource pack"))?;
 
   let entry = manifest
     .files
     .into_iter()
     .find(|file| file.path == path)
-    .ok_or("Манифест не содержит ресурс-пак")?;
+    .ok_or(crate::tr!("Манифест не содержит ресурс-пак", "Manifest has no resource pack"))?;
 
   let name = entry.path.trim_start_matches(PACK_PREFIX).to_string();
   let version: String = entry.hash.chars().take(8).collect();
@@ -214,6 +216,12 @@ pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCh
 /// stores local meta and registers the pack as active.
 #[tauri::command]
 pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackMeta, String> {
+  // Replacing the file under a running client is unsafe (Windows locks it and
+  // the game keeps the old pack until restart anyway).
+  if crate::commands::running_pid().is_some() {
+    return Err(crate::tr!("Закройте игру, чтобы обновить ресурс-пак", "Close the game to update the resource pack").into());
+  }
+
   let (name, remote) = resolve_remote_meta(&app, server.as_deref()).await?;
   let target = resources_dir().join(&name);
   let dir = resources_dir();
@@ -222,7 +230,7 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
   let mut downloaded = false;
 
   for attempt in 1..=crate::retry::ATTEMPTS {
-    let mut progress = Progress::new(&app, "pack-progress", "Загрузка ресурс-пака…", 0.0, 100.0);
+    let mut progress = Progress::new(&app, "pack-progress", crate::tr!("Загрузка ресурс-пака…", "Downloading the resource pack…"), 0.0, 100.0);
 
     if let Err(error) = download_file(&remote.url, &target, Some(&mut progress)).await {
       if attempt == crate::retry::ATTEMPTS {
@@ -236,13 +244,17 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
     let _ = fs::remove_file(&target);
 
     if attempt < crate::retry::ATTEMPTS {
-      crate::retry::emit(&app, format!("Пак: повтор загрузки {attempt}/{}", crate::retry::ATTEMPTS), 0.0);
+      crate::retry::emit(&app, format!("{}: {attempt}/{}", crate::tr!("Пак: повтор загрузки", "Pack: retry"), crate::retry::ATTEMPTS), 0.0);
       tokio::time::sleep(std::time::Duration::from_millis(400 * 2u64.pow(attempt - 1))).await;
     }
   }
 
   if !downloaded {
-    return Err("Хэш загруженного ресурс-пака не совпал, попробуйте ещё раз".into());
+    return Err(crate::tr!(
+      "Хэш загруженного ресурс-пака не совпал, попробуйте ещё раз",
+      "Downloaded resource pack hash mismatch, please try again",
+    )
+    .into());
   }
 
   let mut meta = remote.clone();

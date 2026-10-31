@@ -2,6 +2,7 @@ mod auth;
 mod commands;
 mod common;
 mod diag;
+mod i18n;
 mod mojang;
 mod pack;
 mod retry;
@@ -12,9 +13,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Manager, WindowEvent};
 
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-  let open = MenuItem::with_id(app, "open", "Открыть Fasberry", true, None::<&str>)?;
-  let kill = MenuItem::with_id(app, "kill-game", "Выйти из игры", true, None::<&str>)?;
-  let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+  let open = MenuItem::with_id(app, "open", crate::tr!("Открыть Fasberry", "Open Fasberry"), true, None::<&str>)?;
+  let kill = MenuItem::with_id(app, "kill-game", crate::tr!("Выйти из игры", "Quit game"), true, None::<&str>)?;
+  let quit = MenuItem::with_id(app, "quit", crate::tr!("Выход", "Quit"), true, None::<&str>)?;
   let menu = Menu::with_items(app, &[&open, &kill, &quit])?;
 
   TrayIconBuilder::new()
@@ -59,7 +60,14 @@ fn show_main(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
+  crate::i18n::set_locale(&crate::common::locale_setting());
+
   tauri::Builder::default()
+    // Must be the first plugin: a second launcher focuses the running window
+    // instead of fighting over game.pid and content files.
+    .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+      show_main(app);
+    }))
     .plugin(tauri_plugin_shell::init())
     .setup(|app| {
       if cfg!(debug_assertions) {
@@ -97,6 +105,9 @@ pub fn run() {
       settings::settings_game_dir,
       settings::settings_game_dir_set,
       settings::settings_game_dir_open,
+      settings::settings_java_get,
+      settings::settings_java_set,
+      settings::settings_locale_set,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

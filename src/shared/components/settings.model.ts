@@ -7,9 +7,10 @@ import { invoke } from "@tauri-apps/api/core"
 import { toast } from "solid-sonner"
 import { $appearance } from "./appearance.model"
 import { clearSession } from "./auth.model"
+import { m } from "../../paraglide/messages"
 
 export const SYSTEM_EVENTS = [
-  { label: "Выйти из аккаунта", event: (ctx: Ctx) => $settings.logout(ctx) },
+  { label: m.settings_logout(), event: (ctx: Ctx) => $settings.logout(ctx) },
 ]
 
 type LibraryBackgrounds = {
@@ -37,6 +38,21 @@ export const $settings = atom(null, "settings").pipe(
       $settings.isOpen(ctx, false)
     }).pipe(withStatusesAtom()),
     gameDir: atom("", `${name}.gameDir`),
+    javaPath: atom("", `${name}.javaPath`),
+    javaFetch: reatomAsync(async (ctx) => {
+      const path = await ctx.schedule(() => invoke<string>("settings_java_get"))
+      $settings.javaPath(ctx, path)
+      return path
+    }, `${name}.javaFetch`).pipe(withStatusesAtom()),
+    javaSet: reatomAsync(async (ctx, path: string) => {
+      const resolved = await ctx.schedule(() =>
+        invoke<string>("settings_java_set", { path })
+      )
+
+      $settings.javaPath(ctx, resolved)
+      toast.success(m.toast_java_saved({ path: resolved }))
+      return resolved
+    }, `${name}.javaSet`).pipe(withStatusesAtom(), withErrorAtom()),
     gameDirFetch: reatomAsync(async (ctx) => {
       const path = await ctx.schedule(() => invoke<string>("settings_game_dir"))
       $settings.gameDir(ctx, path)
@@ -48,7 +64,7 @@ export const $settings = atom(null, "settings").pipe(
       )
 
       $settings.gameDir(ctx, resolved)
-      toast.success(`Папка игры: ${resolved}`)
+      toast.success(m.toast_game_dir_saved({ path: resolved }))
       return resolved
     }, `${name}.gameDirSet`).pipe(withStatusesAtom(), withErrorAtom()),
     gameDirOpen: reatomAsync(async (ctx) => {
@@ -99,18 +115,23 @@ $settings.background.select.onReject.onCall((ctx, e) => {
   $settings.isOpen(ctx, false)
 })
 
+$settings.javaSet.onReject.onCall((_ctx, e) => {
+  toast.error(m.toast_java_error({ error: String(e) }))
+})
+
 $settings.gameDirSet.onReject.onCall((_ctx, e) => {
-  toast.error(`Папка игры: ${e}`)
+  toast.error(m.toast_game_dir_error({ error: String(e) }))
 })
 
 $settings.gameDirOpen.onReject.onCall((_ctx, e) => {
-  toast.error(`Не удалось открыть папку: ${e}`)
+  toast.error(m.toast_folder_open_error({ error: String(e) }))
 })
 
 $settings.isOpen.onChange((ctx, res) => {
   if (res) {
     $settings.background.fetch(ctx)
     $settings.gameDirFetch(ctx)
+    $settings.javaFetch(ctx)
   }
 })
 

@@ -3,6 +3,7 @@ import { action, atom, batch } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
+import { m } from "../../paraglide/messages"
 import { client } from "../lib/client"
 import { toast } from "solid-sonner"
 import { $settings } from "./settings.model"
@@ -32,9 +33,9 @@ type Status = {
   }
 }
 
-export const dwnldState = atom(null, "dwnldState").pipe(
+export const $dwnld = atom(null, "dwnld").pipe(
   withAssign((_, name) => ({
-    msg: atom('Готов к запуску', `${name}.msg`),
+    msg: atom<string>(m.toast_download_ready(), `${name}.msg`),
     isActive: atom((ctx) => ctx.spy(startPlay.statusesAtom).isPending, `${name}.isActive`),
     percent: atom(0, `${name}.percent`),
     received: atom<number | null>(null, `${name}.received`),
@@ -46,12 +47,12 @@ export const dwnldState = atom(null, "dwnldState").pipe(
 export const applyProgress = action((ctx, {
   message, percentage, received, total, bytesPerSecond,
 }: ProgressPayload) => {
-  dwnldState.msg(ctx, message)
-  dwnldState.percent(ctx, percentage)
-  dwnldState.received(ctx, received ?? null)
-  dwnldState.total(ctx, total ?? null)
-  dwnldState.bytesPerSecond(ctx, bytesPerSecond ?? null)
-}, "dwnldState.applyProgress")
+  $dwnld.msg(ctx, message)
+  $dwnld.percent(ctx, percentage)
+  $dwnld.received(ctx, received ?? null)
+  $dwnld.total(ctx, total ?? null)
+  $dwnld.bytesPerSecond(ctx, bytesPerSecond ?? null)
+}, "$dwnld.applyProgress")
 
 export const startPlay = reatomAsync(async (ctx) => {
   const nickname = localStorage.getItem("nickname") ?? "Player"
@@ -78,8 +79,8 @@ export const $game = atom(null, "game").pipe(
     listen: action((ctx) => {
       listen<number>("game-started", (event) => {
         $game.pid(ctx, event.payload)
-        dwnldState.msg(ctx, "Игра запущена")
-        dwnldState.percent(ctx, 100)
+        $dwnld.msg(ctx, m.toast_download_started())
+        $dwnld.percent(ctx, 100)
       }).catch(() => {})
 
       listen<string>("game-failed", (event) => {
@@ -88,11 +89,11 @@ export const $game = atom(null, "game").pipe(
 
       listen<number>("game-exited", () => {
         $game.pid(ctx, null)
-        dwnldState.msg(ctx, "Готов к запуску")
-        dwnldState.percent(ctx, 0)
-        dwnldState.received(ctx, null)
-        dwnldState.total(ctx, null)
-        dwnldState.bytesPerSecond(ctx, null)
+        $dwnld.msg(ctx, m.toast_download_ready())
+        $dwnld.percent(ctx, 0)
+        $dwnld.received(ctx, null)
+        $dwnld.total(ctx, null)
+        $dwnld.bytesPerSecond(ctx, null)
       }).catch(() => {})
     }, `${name}.listen`),
     kill: reatomAsync(async (ctx) => {
@@ -118,19 +119,19 @@ startPlay.onFulfill.onCall((ctx) => {
   $game.refresh(ctx)
   $content.check(ctx)
   batch(ctx, () => {
-    dwnldState.msg(ctx, "Игра запущена")
-    dwnldState.percent(ctx, 100)
-    dwnldState.received(ctx, null)
+    $dwnld.msg(ctx, m.toast_download_started())
+    $dwnld.percent(ctx, 100)
+    $dwnld.received(ctx, null)
   })
 })
 
 startPlay.onReject.onCall((ctx, e) => {
   batch(ctx, () => {
-    dwnldState.msg(ctx, "Загрузка прервана")
-    dwnldState.percent(ctx, 0)
-    dwnldState.received(ctx, null)
-    dwnldState.total(ctx, null)
-    dwnldState.bytesPerSecond(ctx, null)
+    $dwnld.msg(ctx, m.toast_download_cancelled())
+    $dwnld.percent(ctx, 0)
+    $dwnld.received(ctx, null)
+    $dwnld.total(ctx, null)
+    $dwnld.bytesPerSecond(ctx, null)
   })
 
   toast.error(String(e))
@@ -147,7 +148,7 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
 
       // A momentary empty snapshot (panel hiccup) must not wipe the known list.
       if (!res.data?.servers || Object.keys(res.data.servers).length === 0)
-        throw new Error("Список серверов недоступен")
+        throw new Error(m.toast_servers_unavailable())
 
       return res.data
     }, `${name}.fetch`).pipe(

@@ -1,9 +1,11 @@
 import { Show, type ParentComponent } from 'solid-js';
 import { AppHeader } from './header';
 import { $appearance } from './appearance.model';
-import { appState } from '../app.model';
+import { $appState } from '../app.model';
 import { Background } from '../ui/background';
 import { useAtomAccessor } from '../lib/utils';
+import { offline } from '../lib/client';
+import { m } from '../../paraglide/messages';
 
 export const MainLayout: ParentComponent = (props) => {
   const bgImg = useAtomAccessor($appearance.bgImg);
@@ -20,7 +22,7 @@ export const MainLayout: ParentComponent = (props) => {
 }
 
 const RootBackground = () => {
-  const isLoading = useAtomAccessor(appState.isLoading)
+  const isLoading = useAtomAccessor($appState.isLoading)
 
   return (
     <Show when={isLoading()}>
@@ -36,6 +38,12 @@ export const Wrapper: ParentComponent = (props) => {
       class="flex flex-col w-vw h-dvh relative overflow-hidden"
     >
       <RootBackground />
+      <Show when={offline()}>
+        <div class="fixed top-0 left-0 right-0 z-[100] bg-amber-600 text-black text-sm py-1 px-3 text-center">
+          {m.common_offline()}
+          <button class="underline ml-1" onClick={() => window.location.reload()}>{m.common_retry()}</button>
+        </div>
+      </Show>
       {props.children}
     </div>
   )

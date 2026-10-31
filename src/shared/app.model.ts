@@ -8,6 +8,7 @@ import { $appearance, type BackgroundImage } from "./components/appearance.model
 import { injectCtx, ROUTES } from "../router";
 import { invoke } from "@tauri-apps/api/core";
 import { $settings } from "./components/settings.model";
+import { m } from "../paraglide/messages";
 import { toast } from "solid-sonner";
 import { $auth } from "./components/auth.model";
 import { $game } from "./components/main.model";
@@ -44,27 +45,27 @@ function applyDebugMode(ctx: Ctx, enabled: boolean) {
 
 $settings.debug.onChange((ctx, enabled) => applyDebugMode(ctx, enabled))
 
-export const globalState = atom(null, "globalState").pipe(
+export const $globalState = atom(null, "globalState").pipe(
   withAssign((_, name) => ({
-    isInited: atom(false, `${name}.globalState`),
+    isInited: atom(false, `${name}.isInited`),
   }))
 )
 
-export const app = atom(null, "app").pipe(
+export const $app = atom(null, "app").pipe(
   withAssign((_, name) => ({
     initFirstQueries: action((ctx) => {
       $serverStatus.fetch(ctx)
       $news.fetch(ctx)
       $pack.check(ctx)
-    }, `${name}.app`),
+    }, `${name}.initFirstQueries`),
     init: action((ctx) => {
-      app.initAppInfo(ctx)
+      $app.initAppInfo(ctx)
       applyDebugMode(ctx, ctx.get($settings.debug))
 
       // The game outlives the launcher, so pick up its state on every start.
       $game.listen(ctx)
       $game.refresh(ctx).then((pid) => {
-        if (pid) toast.info("Игра уже запущена")
+        if (pid) toast.info(m.toast_game_running())
       })
 
       // The route is set before the ready flag: flipping ready re-renders the
@@ -78,7 +79,7 @@ export const app = atom(null, "app").pipe(
       const fallback = () => {
         if (localStorage.getItem("isAuthed")) {
           ready('/')
-          app.initFirstQueries(ctx)
+          $app.initFirstQueries(ctx)
           return
         }
 
@@ -92,7 +93,7 @@ export const app = atom(null, "app").pipe(
 
           if (session) {
             ready('/')
-            app.initFirstQueries(ctx)
+            $app.initFirstQueries(ctx)
             return
           }
           fallback()
@@ -102,28 +103,28 @@ export const app = atom(null, "app").pipe(
     initAppInfo: action(async (ctx) => {
       const buildVersion = import.meta.env.VITE_BUILD_VERSION
       const version = buildVersion ?? await getVersion()
-        .catch(() => toast.error("Не удалось получить версию"))
+        .catch(() => toast.error(m.toast_version_failed()))
 
-      appState.version(ctx, String(version))
-      appState.channel(ctx, import.meta.env.VITE_BUILD_CHANNEL ?? "dev")
+      $appState.version(ctx, String(version))
+      $appState.channel(ctx, import.meta.env.VITE_BUILD_CHANNEL ?? "dev")
 
       const bgimg = await invoke<BackgroundImage | null>("settings_bgimg_get")
-        .catch(() => toast.error("Не удалось получить изображение"))
+        .catch(() => toast.error(m.toast_background_failed()))
 
       if (bgimg) $appearance.bgImg(ctx, bgimg as BackgroundImage)
-    })
+    }, `${name}.initAppInfo`)
   }))
 )
 
 export const $authReady = atom(false, "authReady")
 
-export const appState = atom(null, "appState").pipe(
+export const $appState = atom(null, "appState").pipe(
   withAssign((_, name) => ({
-    authReady: $authReady,
+    // authReady: $authReady, // unused alias
     version: atom<string>("", `${name}.version`),
     channel: atom<string>("", `${name}.channel`),
     isLoading: atom((ctx) => {
-      const isInited = ctx.spy(globalState.isInited);
+      const isInited = ctx.spy($globalState.isInited);
       // Only the very first fetch may cover the UI: background refreshes (focus,
       // 60s poll) must not flip the whole launcher into a loading state.
       const isFirstLoad =

@@ -1,4 +1,5 @@
-use crate::common::{get_game_dir, launcher_dir, set_game_dir};
+use crate::common::{get_game_dir, launcher_dir, no_console, resolve_java, set_game_dir, set_java_path};
+use crate::tr;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -75,6 +76,53 @@ pub fn settings_game_dir_set(path: String) -> Result<String, String> {
   set_game_dir(Some(&path)).map(|dir| dir.display().to_string())
 }
 
+/// JRE used to launch the game (configured or auto-detected).
+#[tauri::command]
+pub fn settings_java_get() -> String {
+  resolve_java()
+}
+
+fn java_works(path: &str) -> Result<(), String> {
+  let mut command = std::process::Command::new(path);
+  no_console(&mut command);
+
+  let output = command
+    .arg("-version")
+    .output()
+    .map_err(|e| format!("{} {path}: {e}", tr!("Не удалось запустить", "Failed to run")))?;
+
+  if output.status.success() {
+    Ok(())
+  } else {
+    Err(format!("{path} {}", tr!("не запускается как Java", "does not run as Java")))
+  }
+}
+
+/// Stores a JRE path. Empty/null resets to auto-detection, both are verified.
+#[tauri::command]
+pub fn settings_java_set(path: Option<String>) -> Result<String, String> {
+  let candidate = match path.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    Some(value) => value.to_string(),
+    None => resolve_java(),
+  };
+
+  java_works(&candidate)?;
+
+  if path.as_deref().map(str::trim).filter(|value| !value.is_empty()).is_some() {
+    set_java_path(Some(&candidate))
+  } else {
+    set_java_path(None)
+  }
+}
+
+/// Stores the UI locale so Rust messages match the frontend.
+#[tauri::command]
+pub fn settings_locale_set(locale: String) -> Result<String, String> {
+  crate::i18n::set_locale(&locale);
+  crate::common::set_locale_setting(&locale)?;
+  Ok(locale)
+}
+
 /// Opens the game directory in Finder or Explorer.
 #[tauri::command]
 pub fn settings_game_dir_open() -> Result<(), String> {
@@ -98,6 +146,6 @@ pub fn settings_game_dir_open() -> Result<(), String> {
 
   let status = command.status();
 
-  status.map_err(|e| format!("Не удалось открыть {}: {e}", dir.display()))?;
+  status.map_err(|e| format!("{} {}: {e}", tr!("Не удалось открыть", "Failed to open"), dir.display()))?;
   Ok(())
 }

@@ -4,6 +4,7 @@ import { withAssign } from "@reatom/primitives"
 import { invoke } from "@tauri-apps/api/core"
 import { toast } from "solid-sonner"
 import { $playTarget } from "./main.model"
+import { m } from "../../paraglide/messages"
 
 export type PackMetaPayload = {
   url: string,
@@ -68,34 +69,34 @@ export const $pack = atom(null, "pack").pipe(
     ),
   }))
 )
-export const packCheckingAtom = atom((ctx) => Boolean(ctx.spy($pack.check.statusesAtom).isPending), "packCheckingAtom")
-export const packUpdatingAtom = atom((ctx) => Boolean(ctx.spy($pack.update.statusesAtom).isPending), "packUpdatingAtom")
+export const $packChecking = atom((ctx) => Boolean(ctx.spy($pack.check.statusesAtom).isPending), "packChecking")
+export const $packUpdating = atom((ctx) => Boolean(ctx.spy($pack.update.statusesAtom).isPending), "packUpdating")
 
 $pack.check.onReject.onCall((ctx, e) => {
   $packState.check(ctx, { status: "unknown", reason: String(e) })
-  toast.error(`Ресурс-пак: ${e}`)
+  toast.error(m.pack_error({ error: String(e) }))
 })
 
 $pack.update.onFulfill.onCall((_ctx, meta) => {
-  toast.success(`Ресурс-пак обновлён · v${meta.version}`)
+  toast.success(m.pack_updated({ version: meta.version }))
 })
 
 $pack.update.onReject.onCall((ctx, e) => {
   $packState.progress(ctx, null)
-  toast.error(`Ресурс-пак: ${e}`)
+  toast.error(m.pack_error({ error: String(e) }))
 })
 
 export const $packLabel = atom((ctx) => {
   const check = ctx.spy($packState.check)
 
-  if (!check) return "Проверяем ресурс-пак…"
-  if (check.status === "current") return `Ресурс-пак актуален · v${check.meta.version}`
+  if (!check) return m.pack_checking()
+  if (check.status === "current") return m.pack_current({ version: check.meta.version })
   if (check.status === "outdated") {
     return check.currentVersion
-      ? `Ресурс-пак: доступно обновление · v${check.remote.version}`
-      : `Ресурс-пак не установлен · v${check.remote.version}`
+      ? m.pack_outdated({ version: check.remote.version })
+      : m.pack_missing({ version: check.remote.version })
   }
-  return "Ресурс-пак: статус недоступен"
+  return m.pack_unknown()
 })
 
 export const $packOutdated = atom((ctx) => {
