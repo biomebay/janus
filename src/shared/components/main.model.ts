@@ -1,14 +1,29 @@
-import { reatomAsync, withCache, withDataAtom, withErrorAtom, withStatusesAtom } from "@reatom/async"
-import { client } from "../lib/client"
-import { atom } from "@reatom/core"
-import { invoke } from "@tauri-apps/api/core"
+import { reatomAsync, withDataAtom, withStatusesAtom } from "@reatom/async"
+import { action, atom, batch } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
+import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
+import { client } from "../lib/client"
+import { toast } from "solid-sonner"
+import { $settings } from "./settings.model"
 
-type StatusPayload = {
+export type ProgressPayload = {
+  message: string,
+  percentage: number,
+  received?: number,
+  total?: number,
+  bytesPerSecond?: number,
+}
+
+export type StatusPayload = {
+  fullname: string,
   status: string,
   online: number,
   max: number,
-  players: string[]
+  thumbnail: string,
+  players: string[],
+  available: boolean,
+  description?: string
 }
 type Status = {
   proxy: StatusPayload,
@@ -17,31 +32,204 @@ type Status = {
   }
 }
 
-export const serverStatus = reatomAsync(async (ctx) => {
-  const res = await ctx.schedule(() =>
-    client("server/status").json<WrapRes<Status>>()
-  )
-
-  if ("error" in res) throw new Error(res.error)
-
-  return res.data
-}, "serverStatus").pipe(
-  withDataAtom(), 
-  withStatusesAtom(), 
-  withCache({ swr: false })
-)
-
 export const dwnldState = atom(null, "dwnldState").pipe(
   withAssign((_, name) => ({
     msg: atom('Готов к запуску', `${name}.msg`),
     isActive: atom((ctx) => ctx.spy(startPlay.statusesAtom).isPending, `${name}.isActive`),
-    percent: atom(0, `${name}.percent`)
+    percent: atom(0, `${name}.percent`),
+    received: atom<number | null>(null, `${name}.received`),
+    total: atom<number | null>(null, `${name}.total`),
+    bytesPerSecond: atom<number | null>(null, `${name}.bytesPerSecond`),
   }))
 )
 
-export const startPlay = reatomAsync(async () => {
-  await invoke('play_action', { nickname: 'Belkin' });
+export const applyProgress = action((ctx, {
+  message, percentage, received, total, bytesPerSecond,
+}: ProgressPayload) => {
+  dwnldState.msg(ctx, message)
+  dwnldState.percent(ctx, percentage)
+  dwnldState.received(ctx, received ?? null)
+  dwnldState.total(ctx, total ?? null)
+  dwnldState.bytesPerSecond(ctx, bytesPerSecond ?? null)
+}, "dwnldState.applyProgress")
+
+export const startPlay = reatomAsync(async (ctx) => {
+  const nickname = localStorage.getItem("nickname") ?? "Player"
+
+  await invoke("play_action", {
+    nickname,
+    ramMb: ctx.get($settings.ram),
+    server: ctx.get($playTarget),
+  })
 }, "startPlay").pipe(
-  withStatusesAtom(), 
-  withErrorAtom()
+  withStatusesAtom(),
 )
+
+export const $game = atom(null, "game").pipe(
+  withAssign((_, name) => ({
+    pid: atom<number | null>(null, `${name}.pid`),
+    refresh: reatomAsync(async (ctx) => {
+      const pid = await ctx.schedule(() => invoke<number | null>("game_status"))
+      $game.pid(ctx, pid ?? null)
+      return pid ?? null
+    }, `${name}.refresh`),
+    // The launcher mirror of the game process: the game outlives the window, so
+    // its state comes from Rust events instead of a watcher in the UI.
+    listen: action((ctx) => {
+      listen<number>("game-started", (event) => {
+        $game.pid(ctx, event.payload)
+        dwnldState.msg(ctx, "Игра запущена")
+        dwnldState.percent(ctx, 100)
+      }).catch(() => {})
+
+      listen<number>("game-exited", () => {
+        $game.pid(ctx, null)
+        dwnldState.msg(ctx, "Готов к запуску")
+        dwnldState.percent(ctx, 0)
+        dwnldState.received(ctx, null)
+        dwnldState.total(ctx, null)
+        dwnldState.bytesPerSecond(ctx, null)
+      }).catch(() => {})
+    }, `${name}.listen`),
+    kill: reatomAsync(async (ctx) => {
+      await ctx.schedule(() => invoke("kill_game"))
+      // The process may take a moment to disappear.
+      for (let i = 0; i < 10; i++) {
+        await ctx.schedule(() => new Promise((resolve) => setTimeout(resolve, 500)))
+        const pid = await ctx.schedule(() => invoke<number | null>("game_status"))
+        $game.pid(ctx, pid ?? null)
+        if (!pid) return
+      }
+    }, `${name}.kill`),
+  }))
+)
+
+export const cancelPlay = reatomAsync(async () => {
+  await invoke("cancel_play")
+}, "cancelPlay").pipe(
+  withStatusesAtom(),
+)
+
+startPlay.onFulfill.onCall((ctx) => {
+  $game.refresh(ctx)
+  $content.check(ctx)
+  batch(ctx, () => {
+    dwnldState.msg(ctx, "Игра запущена")
+    dwnldState.percent(ctx, 100)
+    dwnldState.received(ctx, null)
+  })
+})
+
+startPlay.onReject.onCall((ctx, e) => {
+  batch(ctx, () => {
+    dwnldState.msg(ctx, "Загрузка прервана")
+    dwnldState.percent(ctx, 0)
+    dwnldState.received(ctx, null)
+    dwnldState.total(ctx, null)
+    dwnldState.bytesPerSecond(ctx, null)
+  })
+
+  toast.error(String(e))
+})
+
+export const $serverStatus = atom(null, "serverStatus").pipe(
+  withAssign((_, name) => ({
+    fetch: reatomAsync(async (ctx) => {
+      const res = await ctx.schedule(() =>
+        client("server/status", { searchParams: { q: "all" } }).json<WrapRes<Status>>()
+      )
+
+      if ("error" in res) throw new Error(res.error)
+
+      // A momentary empty snapshot (panel hiccup) must not wipe the known list.
+      if (!res.data?.servers || Object.keys(res.data.servers).length === 0)
+        throw new Error("Список серверов недоступен")
+
+      return res.data
+    }, `${name}.fetch`).pipe(
+      withDataAtom(),
+      withStatusesAtom()
+    ),
+    selected: atom<string | null>(null, `${name}.selected`).pipe(
+      withAssign((target, name) => ({
+        select: action((ctx, shortName: string) => {
+          const raw = ctx.get($serverStatus.fetch.dataAtom)?.servers
+          if (!raw) return;
+
+          if (raw[shortName]?.available) {
+            target(ctx, shortName);
+          }
+        }, `${name}.select`)
+      }))
+    )
+  }))
+)
+export const $selectedServer = atom((ctx) => {
+  const target = ctx.spy($serverStatus.selected);
+  const data = ctx.spy($serverStatus.fetch.dataAtom);
+
+  if (!target || !data?.servers) return null;
+
+  const server = data.servers[target];
+  return server ?? null;
+}, "selectedServer")
+
+export type BundleState = "ready" | "outdated" | "missing"
+
+/**
+ * Installed content per bundle, from the last successful sync:
+ * missing = first install needed, outdated = bundle version changed.
+ */
+export const $content = atom(null, "content").pipe(
+  withAssign((_, name) => ({
+    bundles: atom<Record<string, BundleState>>({}, `${name}.bundles`),
+    check: reatomAsync(async (ctx) => {
+      const data = await ctx.schedule(() =>
+        invoke<{ bundles: Record<string, BundleState> }>("content_overview")
+      )
+
+      const bundles = data?.bundles ?? {}
+      $content.bundles(ctx, bundles)
+      return bundles
+    }, `${name}.check`),
+    /** State of the server the Play button will use. */
+    state: atom((ctx): BundleState => {
+      const target = ctx.spy($playTarget)
+      const bundles = ctx.spy($content.bundles)
+
+      // Unknown (no manifest yet or API error) must not block Play.
+      if (!target || Object.keys(bundles).length === 0) return "ready"
+      return bundles[`server:${target}`] ?? bundles.base ?? "ready"
+    }, `${name}.state`),
+  }))
+)
+
+/**
+ * Server the game joins: the explicit choice while it is online, otherwise the
+ * first available one. `null` lets the proxy pick its own default.
+ */
+export const $playTarget = atom((ctx) => {
+  const data = ctx.spy($serverStatus.fetch.dataAtom)
+  const selected = ctx.spy($serverStatus.selected)
+
+  if (!data?.servers) return null
+  if (selected && data.servers[selected]?.available) return selected
+
+  const first = Object.entries(data.servers).find(([, server]) => server.available)
+  return first?.[0] ?? null
+}, "playTarget")
+
+$serverStatus.fetch.onFulfill.onCall((ctx, res) => {
+  const current = ctx.get($serverStatus.selected)
+
+  // Keep the player's choice; only fall back when it is gone or offline.
+  if (current && res.servers[current]?.available) return
+
+  const first = Object.entries(res.servers).find(([, server]) => server.available)?.[0]
+
+  $serverStatus.selected(ctx, first ?? null)
+})
+
+$serverStatus.fetch.onFulfill.onCall((ctx) => {
+  $content.check(ctx)
+})

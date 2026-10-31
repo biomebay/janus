@@ -1,151 +1,949 @@
-use serde::Serialize;
+use crate::common::{ensure_not_cancelled, get_game_dir, read_json, verify_sha256, CANCEL, Progress};
+use crate::mojang::{
+  artifact_path, library_allowed, native_artifact, AssetIndexFile, VersionManifest,
+};
+use crate::pack::{ensure_pack_enabled, CONTENT_MANIFEST_URL};
+use crate::retry::{download_verified, emit, with_retry};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Stdio;
+use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter};
 
-#[derive(Clone, Serialize)]
-struct ProgressPayload {
-  message: String,
-  percentage: f64,
+/// Proxy entry point used when the player did not pick a server.
+const GAME_SERVER: &str = "play.fasberry.fun:25565";
+/// Per-server virtual host in front of the proxy: Velocity `forced-hosts` maps
+/// `<id>.play.fasberry.fun` to the backend, the launcher only teaches the game
+/// JVM to resolve it (see `prepare_server_hosts`).
+const SERVER_SUFFIX: &str = ".play.fasberry.fun";
+const PROXY_HOST: &str = "play.fasberry.fun";
+const VERSION_MANIFEST_URL: &str =
+  "https://piston-meta.mojang.com/v1/packages/91051d2d92c4c1329856da14d1371705af0e7f0f/1.20.4.json";
+
+const FABRIC_LOADER_VERSION: &str = "0.16.14";
+
+/// Fallback when the Fabric meta endpoint is unreachable: the minimal set that
+/// makes Knot start on Java 21+ (Mixin 0.8.5 from loader 0.15.x cannot).
+const FABRIC_FALLBACK: [(&str, &str); 11] = [
+  ("net/fabricmc/fabric-loader/0.16.14/fabric-loader-0.16.14.jar", "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.16.14/fabric-loader-0.16.14.jar"),
+  ("net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar", "https://maven.fabricmc.net/net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar"),
+  ("net/fabricmc/intermediary/1.20.4/intermediary-1.20.4.jar", "https://maven.fabricmc.net/net/fabricmc/intermediary/1.20.4/intermediary-1.20.4.jar"),
+  ("org/ow2/asm/asm/9.7.1/asm-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"),
+  ("org/ow2/asm/asm-analysis/9.7.1/asm-analysis-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm-analysis/9.7.1/asm-analysis-9.7.1.jar"),
+  ("org/ow2/asm/asm-commons/9.7.1/asm-commons-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm-commons/9.7.1/asm-commons-9.7.1.jar"),
+  ("org/ow2/asm/asm-tree/9.7.1/asm-tree-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm-tree/9.7.1/asm-tree-9.7.1.jar"),
+  ("org/ow2/asm/asm-util/9.7.1/asm-util-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm-util/9.7.1/asm-util-9.7.1.jar"),
+  ("net/fabricmc/tiny-mappings-parser/0.3.0+build.17/tiny-mappings-parser-0.3.0+build.17.jar", "https://maven.fabricmc.net/net/fabricmc/tiny-mappings-parser/0.3.0+build.17/tiny-mappings-parser-0.3.0+build.17.jar"),
+  ("net/fabricmc/tiny-remapper/0.10.4/tiny-remapper-0.10.4.jar", "https://maven.fabricmc.net/net/fabricmc/tiny-remapper/0.10.4/tiny-remapper-0.10.4.jar"),
+  ("net/fabricmc/access-widener/2.1.3/access-widener-2.1.3.jar", "https://maven.fabricmc.net/net/fabricmc/access-widener/2.1.3/access-widener-2.1.3.jar"),
+];
+
+#[derive(Deserialize)]
+struct FabricProfile {
+  libraries: Vec<FabricLibrary>,
 }
 
-const FOLDER_NAME: &str = ".fasberry";
-const RESOURCEPACK_NAME: &str = "pack";
+#[derive(Deserialize)]
+struct FabricLibrary {
+  name: String,
+  #[serde(default)]
+  url: Option<String>,
+}
 
-fn get_game_dir() -> PathBuf {
-  if let Some(home) = directories::BaseDirs::new() {
-    let mut path = home.config_dir().to_path_buf();
-    path.push(FOLDER_NAME);
-    path
+/// `group:artifact:version[:classifier]` -> maven relative path.
+fn maven_path(name: &str) -> Option<String> {
+  let mut parts = name.split(':');
+  let group = parts.next()?;
+  let artifact = parts.next()?;
+  let version = parts.next()?;
+  let classifier = parts.next();
+
+  let file = match classifier {
+    Some(classifier) => format!("{artifact}-{version}-{classifier}.jar"),
+    None => format!("{artifact}-{version}.jar"),
+  };
+
+  Some(format!("{}/{}/{}/{}", group.replace('.', "/"), artifact, version, file))
+}
+
+#[derive(Deserialize)]
+struct ContentManifest {
+  files: Vec<ContentFile>,
+  #[serde(default)]
+  bundles: std::collections::HashMap<String, BundleInfo>,
+}
+
+#[derive(Deserialize)]
+struct BundleInfo {
+  version: String,
+  #[serde(default)]
+  #[allow(dead_code)]
+  files: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ContentFile {
+  path: String,
+  hash: String,
+  url: String,
+  /// Content bundle: omitted and `base` ship always, `server:<id>` only for
+  /// that backend.
+  #[serde(default)]
+  bundle: Option<String>,
+}
+
+/// Whether a manifest entry belongs to the launch with `server` selected.
+fn bundle_allowed(bundle: Option<&str>, server: Option<&str>) -> bool {
+  match bundle {
+    None | Some("") | Some("base") => true,
+    Some(name) => match name.strip_prefix("server:") {
+      Some(id) => server == Some(id),
+      None => true,
+    },
+  }
+}
+
+fn pid_file(game_dir: &Path) -> PathBuf {
+  game_dir.join("logs").join("game.pid")
+}
+
+#[derive(Serialize, Deserialize)]
+struct PidRecord {
+  pid: u32,
+  #[serde(default)]
+  started_at: Option<String>,
+}
+
+fn pid_alive(pid: u32) -> bool {
+  // Runtime branch instead of #[cfg]: both paths are type-checked on every host.
+  if cfg!(windows) {
+    let output = std::process::Command::new("tasklist")
+      .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+      .output();
+
+    output
+      .map(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
+      .unwrap_or(false)
   } else {
-    PathBuf::from(FOLDER_NAME)
+    std::process::Command::new("kill")
+      .arg("-0")
+      .arg(pid.to_string())
+      .status()
+      .map(|status| status.success())
+      .unwrap_or(false)
   }
 }
 
-async fn download_resource_pack(app: &AppHandle, url: &str, game_dir: &Path) -> Result<(), String> {
-  let rp_path = game_dir
-    .join("resourcepacks")
-    .join(format!("{}.zip", RESOURCEPACK_NAME));
+/// Birth time of the process: guards against a recycled PID being mistaken for
+/// the game after a launcher restart.
+fn process_start_token(pid: u32) -> Option<String> {
+  let output = if cfg!(windows) {
+    let script = format!("(Get-Process -Id {pid}).StartTime.ToUniversalTime().ToString('o')");
+    std::process::Command::new("powershell")
+      .args(["-NoProfile", "-Command", &script])
+      .output()
+  } else {
+    std::process::Command::new("ps")
+      .args(["-o", "lstart=", "-p", &pid.to_string()])
+      .output()
+  };
 
-  app
-    .emit(
-      "download-progress",
-      ProgressPayload {
-        message: "Connecting with server...".into(),
-        percentage: 20.0,
-      },
-    )
-    .ok();
+  let text = String::from_utf8_lossy(&output.ok()?.stdout).trim().to_string();
+  (!text.is_empty()).then_some(text)
+}
 
-  fs::create_dir_all(rp_path.parent().unwrap()).map_err(|e| e.to_string())?;
+/// Removes the pid file only when it still points at `pid`: a finished game
+/// must not wipe the record of a newer instance.
+fn clear_pid_file(pid: u32) {
+  let game_dir = get_game_dir();
 
-  if rp_path.exists() {
+  if read_pid_record(&game_dir).map(|record| record.pid) == Some(pid) {
+    let _ = fs::remove_file(pid_file(&game_dir));
+  }
+}
+
+fn read_pid_record(game_dir: &Path) -> Option<PidRecord> {
+  let raw = fs::read_to_string(pid_file(game_dir)).ok()?;
+
+  if let Ok(record) = serde_json::from_str::<PidRecord>(&raw) {
+    return Some(record);
+  }
+
+  // Legacy format: a bare pid.
+  raw.trim().parse::<u32>().ok().map(|pid| PidRecord { pid, started_at: None })
+}
+
+fn running_pid() -> Option<u32> {
+  let game_dir = get_game_dir();
+  let record = read_pid_record(&game_dir)?;
+
+  if !pid_alive(record.pid) {
+    let _ = fs::remove_file(pid_file(&game_dir));
+    return None;
+  }
+
+  if let Some(stored) = record.started_at {
+    if let Some(current) = process_start_token(record.pid) {
+      if current != stored {
+        crate::diag::warn(format!("pid {} now belongs to another process, ignoring", record.pid));
+        let _ = fs::remove_file(pid_file(&game_dir));
+        return None;
+      }
+    }
+  }
+
+  Some(record.pid)
+}
+
+fn terminate(pid: u32) {
+  if cfg!(windows) {
+    let _ = std::process::Command::new("taskkill")
+      .args(["/PID", &pid.to_string(), "/F"])
+      .status();
+  } else {
+    let _ = std::process::Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+  }
+}
+
+#[tauri::command]
+pub fn game_status() -> Option<u32> {
+  running_pid()
+}
+
+/// Stops the client instance started by this launcher.
+#[tauri::command]
+pub fn kill_game(app: AppHandle) -> Result<(), String> {
+  let Some(pid) = running_pid() else {
+    let _ = app.emit("game-exited", 0u32);
     return Ok(());
-  }
+  };
 
-  let response = reqwest::get(url).await.map_err(|e| e.to_string())?;
-  let total_size = response.content_length().unwrap_or(1);
+  crate::diag::info(format!("stopping game pid={pid}"));
+  terminate(pid);
 
-  if !response.status().is_success() {
-    return Err(format!("Server error: {}", response.status()));
-  }
+  std::thread::spawn(move || {
+    for _ in 0..10 {
+      if !pid_alive(pid) {
+        break;
+      }
+      std::thread::sleep(std::time::Duration::from_millis(500));
+    }
 
-  let mut bytes = Vec::new();
-  let mut stream = response.bytes_stream();
+    if pid_alive(pid) {
+      crate::diag::warn(format!("game pid={pid} ignored TERM, killing"));
+      if cfg!(windows) {
+        let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status();
+      } else {
+        let _ = std::process::Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+      }
 
-  use futures_util::StreamExt;
+      std::thread::sleep(std::time::Duration::from_millis(300));
+    }
 
-  while let Some(item) = stream.next().await {
-    let chunk = item.map_err(|e| e.to_string())?;
-    bytes.extend_from_slice(&chunk);
-
-    let progress = (bytes.len() as f64 / total_size as f64) * 100.0;
-
-    app
-      .emit(
-        "download-progress",
-        ProgressPayload {
-          message: format!("Donwloading: {:.2}%", progress),
-          percentage: progress,
-        },
-      )
-      .ok();
-  }
-
-  fs::write(&rp_path, bytes).map_err(|e| format!("File saving error: {}", e))?;
+    // Already gone: the UI must stop showing "Выйти из игры" even if it is
+    // hidden in the tray, where timers are throttled.
+    clear_pid_file(pid);
+    let _ = app.emit("game-exited", pid);
+  });
 
   Ok(())
 }
 
-fn setup_resource_pack(game_dir: &Path) {
-  let options_path = game_dir.join("options.txt");
+/// Guards against launching the game twice.
+fn ensure_single_instance(game_dir: &Path) -> Result<(), String> {
+  if let Some(pid) = running_pid() {
+    return Err(format!("Игра уже запущена (pid {pid})"));
+  }
 
-  let mut options = fs::read_to_string(&options_path).unwrap_or_else(|_| "resourcePacks:[]".into());
+  let _ = fs::remove_file(pid_file(game_dir));
+  Ok(())
+}
 
-  if !options.contains("FasberryPack.zip") {
-    options = options.replace(
-      "resourcePacks:[",
-      "resourcePacks:[\"file/FasberryPack.zip\",",
-    );
-    if let Err(e) = fs::write(&options_path, options) {
-      println!("{}", e);
+#[tauri::command]
+pub async fn cancel_play() -> Result<(), String> {
+  CANCEL.store(true, Ordering::Relaxed);
+  Ok(())
+}
+
+/// Step 1: version manifest + client jar.
+async fn install_client(app: &AppHandle, game_dir: &Path) -> Result<(VersionManifest, PathBuf), String> {
+  crate::diag::info("stage: client");
+  let manifest_path = game_dir.join("1.20.4.json");
+
+  let text = with_retry(app, "Манифест версии", || Box::pin(async {
+    let response = crate::common::http_get(VERSION_MANIFEST_URL).await?;
+    response.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
+  }))
+  .await?;
+
+  fs::write(&manifest_path, &text).map_err(|e| e.to_string())?;
+  let manifest: VersionManifest = read_json(&manifest_path).map_err(|e| format!("Манифест версии: {e}"))?;
+
+  let client_path = game_dir.join("client.jar");
+  let artifact = &manifest.downloads.client;
+
+  if !crate::common::verify_sha1_opt(&client_path, artifact.sha1.as_deref()) {
+    let mut progress = Progress::new(app, "download-progress", "Загрузка клиента Minecraft…", 2.0, 12.0);
+
+    download_verified(
+      app,
+      &artifact.url,
+      &client_path,
+      artifact.sha1.as_deref(),
+      Some(&mut progress),
+    )
+    .await?;
+  }
+
+  Ok((manifest, client_path))
+}
+
+/// Step 2: Fabric loader and its dependencies.
+/// Resolved from the Fabric meta profile so versions always match the loader;
+/// falls back to a pinned set when the endpoint is unreachable.
+async fn install_fabric(app: &AppHandle, game_dir: &Path) -> Result<(), String> {
+  crate::diag::info("stage: fabric");
+
+  let profile_url = format!(
+    "https://meta.fabricmc.net/v2/versions/loader/1.20.4/{FABRIC_LOADER_VERSION}/profile/json"
+  );
+
+  let profile = with_retry(app, "Fabric profile", || Box::pin(async {
+    let response = crate::common::http_get(&profile_url).await?;
+    response.error_for_status().map_err(|e| e.to_string())?.json::<FabricProfile>().await.map_err(|e| e.to_string())
+  }))
+  .await;
+
+  let libraries: Vec<(String, String)> = match profile {
+    Ok(profile) => profile
+      .libraries
+      .iter()
+      .filter_map(|library| {
+        let path = maven_path(&library.name)?;
+        let base = library.url.clone().unwrap_or_else(|| "https://maven.fabricmc.net/".to_string());
+        Some((format!("{}{}", base.trim_end_matches('/'), format!("/{path}")), path))
+      })
+      .collect(),
+    Err(error) => {
+      crate::diag::warn(format!("fabric meta unavailable ({error}), using pinned versions"));
+      FABRIC_FALLBACK
+        .iter()
+        .map(|(path, url)| ((*url).to_string(), (*path).to_string()))
+        .collect()
+    }
+  };
+
+  let total = libraries.len().max(1);
+  prune_outdated(&libraries.iter().map(|(_, relative)| relative.clone()).collect::<Vec<_>>(), game_dir);
+
+  for (index, (url, relative)) in libraries.iter().enumerate() {
+    ensure_not_cancelled()?;
+    emit(app, format!("Fabric: {}/{total}", index + 1), 12.0 + ((index + 1) as f64 / total as f64) * 4.0);
+
+    let path = game_dir.join("libraries").join(relative);
+    if path.exists() {
+      continue;
+    }
+
+    download_verified(app, url, &path, None, None).await?;
+  }
+
+  Ok(())
+}
+
+/// Old loader/mixin/asm jars stay on the classpath forever otherwise, and a
+/// stale Mixin 0.8.5 breaks startup on Java 21+.
+fn prune_outdated(desired: &[String], game_dir: &Path) {
+  const ROOTS: [&str; 7] = [
+    "net/fabricmc/fabric-loader",
+    "net/fabricmc/sponge-mixin",
+    "org/ow2/asm/asm",
+    "org/ow2/asm/asm-analysis",
+    "org/ow2/asm/asm-commons",
+    "org/ow2/asm/asm-tree",
+    "org/ow2/asm/asm-util",
+  ];
+
+  let libraries = game_dir.join("libraries");
+
+  // Jars live one level deeper (`<artifact>/<version>/<file>.jar`), so walk the
+  // whole subtree instead of a flat read_dir.
+  for root in ROOTS {
+    for entry in walkdir::WalkDir::new(libraries.join(root)) {
+      let Ok(entry) = entry else { continue };
+      let path = entry.path();
+
+      if !path.is_file() || path.extension().map_or(true, |ext| ext != "jar") {
+        continue;
+      }
+
+      let relative = path
+        .strip_prefix(&libraries)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+
+      if !desired.iter().any(|d| d == &relative) {
+        crate::diag::info(format!("removing outdated library: {relative}"));
+        let _ = fs::remove_file(path);
+      }
     }
   }
 }
 
-const RP_URL: &str = "https://volume.fasberry.fun/static/resourcepack/v1/generated.zip";
+/// Step 3: Mojang libraries plus the native archives for the current OS/arch.
+async fn install_libraries(app: &AppHandle, game_dir: &Path, manifest: &VersionManifest) -> Result<(), String> {
+  crate::diag::info("stage: libraries");
+  let natives_dir = game_dir.join("natives");
+  fs::create_dir_all(&natives_dir).map_err(|e| e.to_string())?;
 
-#[tauri::command]
-pub async fn play_action(app: AppHandle, nickname: String) -> Result<(), String> {
-  let game_dir = get_game_dir();
+  let mut jars: Vec<(String, PathBuf)> = Vec::new();
+  let mut natives: Vec<(String, PathBuf, String)> = Vec::new();
 
-  app
-    .emit(
-      "download-progress",
-      ProgressPayload {
-        message: "Processing folders...".into(),
-        percentage: 5.0,
-      },
-    )
-    .ok();
+  for library in manifest.libraries.iter().filter(|library| library_allowed(library)) {
+    if let Some(artifact) = &library.downloads.artifact {
+      if let Some(relative) = artifact_path(library, artifact) {
+        let path = game_dir.join("libraries").join(&relative);
+        jars.push((artifact.url.clone(), path));
+      }
+    }
 
-  fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
-
-  download_resource_pack(&app, RP_URL, &game_dir).await?;
-
-  app
-    .emit(
-      "download-progress",
-      ProgressPayload {
-        message: "Launch game...".into(),
-        percentage: 100.0,
-      },
-    )
-    .ok();
-
-  setup_resource_pack(&game_dir);
-
-  let status: Result<std::process::Child, std::io::Error> = Command::new("java")
-    .current_dir(&game_dir)
-    .arg("-Xmx2G")
-    .arg("-Djava.library.path=natives")
-    .arg("-cp")
-    .arg("bin/client.jar;libs/*")
-    .arg("net.minecraft.client.main.Main")
-    .args(["--username", &nickname])
-    .args(["--version", "1.20.1"])
-    .args(["--gameDir", game_dir.to_str().unwrap()])
-    .args(["--assetsDir", "assets"])
-    .args(["--assetIndex", "1.20"])
-    .spawn();
-
-  match status {
-    Ok(_) => Ok(()),
-    Err(e) => {
-      let err_msg: String = format!("{}", e);
-      println!("{}", err_msg);
-      Err(err_msg)
+    if let Some(native) = native_artifact(library) {
+      if let Some(relative) = artifact_path(library, native) {
+        let path = game_dir.join("libraries").join(&relative);
+        natives.push((native.url.clone(), path, library.name.clone()));
+      }
     }
   }
+
+  let total = jars.len() + len_safe(&natives);
+
+  for (index, (url, path)) in jars.iter().enumerate() {
+    ensure_not_cancelled()?;
+
+    if path.exists() {
+      continue;
+    }
+
+    download_verified(app, url, path, None, None).await?;
+    if index % 10 == 0 || index + 1 == jars.len() {
+      emit(
+        app,
+        format!("Библиотеки: {}/{}", index + 1, jars.len()),
+        16.0 + ((index + 1) as f64 / total.max(1) as f64) * 14.0,
+      );
+    }
+  }
+
+  for (url, path, name) in &natives {
+    ensure_not_cancelled()?;
+    download_verified(app, url, path, None, None).await?;
+    extract_natives(path, &natives_dir).map_err(|e| format!("Нативы {name}: {e}"))?;
+  }
+
+  emit(app, "Библиотеки готовы", 32.0);
+  Ok(())
+}
+
+fn len_safe<T>(items: &[T]) -> usize {
+  items.len()
+}
+
+fn extract_natives(archive: &Path, target: &Path) -> Result<(), String> {
+  let file = fs::File::open(archive).map_err(|e| e.to_string())?;
+  let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+  for index in 0..zip.len() {
+    let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
+    let name = entry.name().to_string();
+
+    if name.starts_with("META-INF/") || entry.is_dir() {
+      continue;
+    }
+
+    if !(name.ends_with(".dll") || name.ends_with(".dylib") || name.ends_with(".so")) {
+      continue;
+    }
+
+    let file_name = Path::new(&name)
+      .file_name()
+      .ok_or("Пустое имя файла в архиве нативов")?
+      .to_owned();
+
+    let destination = target.join(file_name);
+    let mut out = fs::File::create(&destination).map_err(|e| e.to_string())?;
+    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+  }
+
+  Ok(())
+}
+
+/// Step 4: custom Fasberry content (configs, mods, resource pack descriptor).
+async fn fetch_content_manifest(app: &AppHandle) -> Result<ContentManifest, String> {
+  with_retry(app, "Манифест контента", || Box::pin(async {
+    let response = crate::common::http_get(CONTENT_MANIFEST_URL).await?;
+
+    if response.status().as_u16() == 401 {
+      let _ = crate::auth::delete_token();
+      return Err("Сессия истекла, войдите заново".to_string());
+    }
+
+    let value = response
+      .error_for_status()
+      .map_err(|e| e.to_string())?
+      .json::<serde_json::Value>()
+      .await
+      .map_err(|e| e.to_string())?;
+
+    let data = value
+      .get("data")
+      .cloned()
+      .ok_or_else(|| "Пустой ответ манифеста".to_string())?;
+
+    serde_json::from_value::<ContentManifest>(data).map_err(|e| e.to_string())
+  }))
+  .await
+}
+
+/// Installed bundle versions from the last successful sync.
+fn content_state_path(game_dir: &Path) -> PathBuf {
+  game_dir.join("logs").join("content.state.json")
+}
+
+fn read_bundle_state(game_dir: &Path) -> std::collections::HashMap<String, String> {
+  fs::read_to_string(content_state_path(game_dir))
+    .ok()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_default()
+}
+
+fn write_bundle_state(game_dir: &Path, state: &std::collections::HashMap<String, String>) {
+  if let Some(parent) = content_state_path(game_dir).parent() {
+    let _ = fs::create_dir_all(parent);
+  }
+
+  if let Ok(raw) = serde_json::to_string_pretty(state) {
+    let _ = fs::write(content_state_path(game_dir), raw);
+  }
+}
+
+async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) -> Result<(), String> {
+  crate::diag::info("stage: content");
+  emit(app, "Проверка файлов…", 33.0);
+
+  let manifest = fetch_content_manifest(app).await?;
+
+  let files: Vec<&ContentFile> = manifest
+    .files
+    .iter()
+    .filter(|file| !file.path.starts_with("libraries/"))
+    .filter(|file| bundle_allowed(file.bundle.as_deref(), server))
+    .collect();
+
+  let total = files.len().max(1);
+
+  for (index, file) in files.iter().enumerate() {
+    ensure_not_cancelled()?;
+
+    let local = game_dir.join(&file.path);
+    if verify_sha256(&local, &file.hash) {
+      continue;
+    }
+
+    with_retry(app, &format!("Файл {}", file.path), || Box::pin(async {
+      crate::common::download_file(&file.url, &local, None).await
+    }))
+    .await?;
+
+    if !verify_sha256(&local, &file.hash) {
+      return Err(format!("{}: хэш не совпал", file.path));
+    }
+
+    emit(
+      app,
+      format!("Файлы: {}/{}", index + 1, total),
+      33.0 + ((index + 1) as f64 / total as f64) * 3.0,
+    );
+  }
+
+  // Mods dropped from the manifest must disappear from the game directory too,
+  // otherwise an old jar keeps loading. Every bundle counts here: mods of other
+  // servers stay on disk and are just not loaded.
+  let known: std::collections::HashSet<&str> =
+    manifest.files.iter().map(|file| file.path.as_str()).collect();
+
+  for entry in walkdir::WalkDir::new(game_dir.join("mods")) {
+    let Ok(entry) = entry else { continue };
+    let path = entry.path();
+
+    if !path.is_file() || path.extension().map_or(true, |ext| ext != "jar") {
+      continue;
+    }
+
+    let relative = path
+      .strip_prefix(game_dir)
+      .map(|p| p.to_string_lossy().replace('\\', "/"))
+      .unwrap_or_default();
+
+    if !known.contains(relative.as_str()) {
+      crate::diag::info(format!("removing stale mod: {relative}"));
+      let _ = fs::remove_file(path);
+    }
+  }
+
+  // Remember what is installed so the UI can tell "ready" from "needs update"
+  // without hashing every file again.
+  let mut state = read_bundle_state(game_dir);
+
+  for (name, bundle) in &manifest.bundles {
+    if bundle_allowed(Some(name.as_str()), server) {
+      state.insert(name.clone(), bundle.version.clone());
+    }
+  }
+
+  write_bundle_state(game_dir, &state);
+
+  Ok(())
+}
+
+/// Step 5: vanilla assets (objects) for the asset index declared in the manifest.
+async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionManifest) -> Result<(), String> {
+  crate::diag::info("stage: assets");
+  let index = &manifest.asset_index;
+  let index_path = game_dir.join("assets/indexes").join(format!("{}.json", index.id));
+
+  let text = with_retry(app, "Индекс ассетов", || Box::pin(async {
+    let response = crate::common::http_get(&index.url).await?;
+    response.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
+  }))
+  .await?;
+
+  fs::create_dir_all(index_path.parent().unwrap()).map_err(|e| e.to_string())?;
+  fs::write(&index_path, &text).map_err(|e| e.to_string())?;
+
+  let parsed: AssetIndexFile = serde_json::from_str(&text).map_err(|e| format!("Индекс ассетов: {e}"))?;
+  let total = parsed.objects.len().max(1);
+
+  let mut done = 0usize;
+
+  for object in parsed.objects.values() {
+    ensure_not_cancelled()?;
+
+    let (prefix, hash) = object.hash.split_at(2);
+    let path = game_dir.join("assets/objects").join(prefix).join(&object.hash);
+
+    if path.exists() {
+      done += 1;
+      continue;
+    }
+
+    // Mojang's CDN now serves objects as /<prefix>/<full-hash>, while the file
+    // on disk keeps the classic layout /<prefix>/<hash-without-prefix>.
+    let url = format!("https://resources.download.minecraft.net/{prefix}/{}", object.hash);
+
+    // A single missing object must not abort the whole launch: log it and move on.
+    if let Err(error) = download_verified(app, &url, &path, Some(&object.hash), None).await {
+      crate::diag::warn(format!("asset skipped: {error}"));
+      continue;
+    }
+
+    done += 1;
+    if done % 25 == 0 || done == total {
+      emit(
+        app,
+        format!("Ресурсы: {done}/{total}"),
+        36.0 + (done as f64 / total as f64) * 48.0,
+      );
+    }
+  }
+
+  Ok(())
+}
+
+fn build_classpath(game_dir: &Path, client: &Path) -> String {
+  let mut entries: Vec<String> = Vec::new();
+
+  for entry in walkdir::WalkDir::new(game_dir.join("libraries")) {
+    let Ok(entry) = entry else { continue };
+
+    if entry.path().extension().map_or(false, |ext| ext == "jar") {
+      entries.push(entry.path().to_string_lossy().replace("\\\\?\\", ""));
+    }
+  }
+
+  entries.push(client.to_string_lossy().replace("\\\\?\\", ""));
+  entries.join(if cfg!(windows) { ";" } else { ":" })
+}
+
+fn launch_game(
+  app: &AppHandle,
+  game_dir: &Path,
+  client: &Path,
+  manifest: &VersionManifest,
+  nickname: &str,
+  ram_mb: u32,
+  server: Option<&str>,
+) -> Result<(), String> {
+  crate::diag::info("stage: launch");
+  emit(app, "Запуск…", 100.0);
+
+  // Pass the classpath as one argument: an `@argfile` splits on whitespace and
+  // breaks on macOS, where the game directory lives under "Application Support".
+  let classpath = build_classpath(game_dir, client);
+
+  let version = std::process::Command::new("java")
+    .arg("-version")
+    .output()
+    .map_err(|e| format!("Java не найдена в PATH (нужен JDK 17+): {e}"))?;
+
+  let version_line = String::from_utf8_lossy(&version.stderr)
+    .lines()
+    .next()
+    .unwrap_or("java (версия неизвестна)")
+    .to_string();
+
+  crate::diag::info(format!("java: {version_line}"));
+
+  let mut command = std::process::Command::new("java");
+  command
+    .current_dir(game_dir)
+    .arg(format!("-Xmx{ram_mb}m"))
+    .arg(format!("-Djava.library.path={}", game_dir.join("natives").display()))
+    .arg("-Djava.net.preferIPv4Stack=true");
+
+  // macOS requires the game on the first thread of the process.
+  if cfg!(target_os = "macos") {
+    command.arg("-XstartOnFirstThread");
+  }
+
+  // Server mods live in mods/<id>/ and are invisible to Fabric until added.
+  if let Some(id) = server {
+    let dir = game_dir.join("mods").join(id);
+    let mut jars: Vec<String> = Vec::new();
+
+    if let Ok(entries) = fs::read_dir(&dir) {
+      for entry in entries.flatten() {
+        let path = entry.path();
+
+        if path.extension().map_or(false, |ext| ext == "jar") {
+          jars.push(path.to_string_lossy().to_string());
+        }
+      }
+    }
+
+    if !jars.is_empty() {
+      jars.sort();
+      let separator = if cfg!(windows) { ";" } else { ":" };
+      command.arg(format!("-Dfabric.addMods={}", jars.join(separator)));
+      crate::diag::info(format!("server mods: {} jar(s) from {}", jars.len(), dir.display()));
+    }
+  }
+
+  let target = match server {
+    Some(id) => {
+      let hosts = prepare_server_hosts(game_dir, id)?;
+      command.arg(format!("-Djdk.net.hosts.file={}", hosts.display()));
+      format!("{id}{SERVER_SUFFIX}:25565")
+    }
+    None => GAME_SERVER.to_string(),
+  };
+
+  // These are game arguments and must come after the main class: passing them
+  // to the JVM fails with "Unrecognized option".
+  let mut game_args: Vec<String> = vec![
+    "--username".into(),
+    nickname.into(),
+    "--version".into(),
+    manifest.id.clone(),
+    "--gameDir".into(),
+    ".".into(),
+    "--assetsDir".into(),
+    "assets".into(),
+    "--assetIndex".into(),
+    manifest.asset_index.id.clone(),
+    "--uuid".into(),
+    "00000000-0000-0000-0000-000000000000".into(),
+    "--accessToken".into(),
+    "0".into(),
+    "--userType".into(),
+    "legacy".into(),
+  ];
+
+  if let Some((width, height)) = game_window_size(app) {
+    game_args.extend(["--width".into(), width.to_string(), "--height".into(), height.to_string()]);
+  }
+
+  game_args.extend(["--quickPlayMultiplayer".into(), target.clone()]);
+
+  command
+    .arg("-cp")
+    .arg(&classpath)
+    .arg("net.fabricmc.loader.impl.launch.knot.KnotClient")
+    .args(game_args)
+    // Detach stdio into a file: with pipes the game dies from SIGPIPE once the
+    // launcher window is closed, because nobody reads the other end anymore.
+    .stdout(Stdio::from(
+      std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(game_dir.join("logs").join("game.log"))
+        .map_err(|e| format!("Не удалось открыть game.log: {e}"))?,
+    ))
+    .stderr(Stdio::from(
+      std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(game_dir.join("logs").join("game.log"))
+        .map_err(|e| format!("Не удалось открыть game.log: {e}"))?,
+    ));
+
+  crate::diag::info(format!("launch cmd: {:?}", command.get_args().collect::<Vec<_>>()));
+
+  let mut child = command
+    .spawn()
+    .map_err(|e| format!("Не удалось запустить игру (нужен Java 17+ в PATH): {e}"))?;
+
+  let pid = child.id();
+  if let Some(parent) = pid_file(game_dir).parent() {
+    let _ = fs::create_dir_all(parent);
+  }
+  let record = PidRecord { pid, started_at: process_start_token(pid) };
+  fs::write(pid_file(game_dir), serde_json::to_string(&record).map_err(|e| e.to_string())?)
+    .map_err(|e| e.to_string())?;
+  crate::diag::info(format!("game pid={pid}"));
+
+  let _ = app.emit("game-started", pid);
+
+  // Watch the process for as long as the launcher lives: when the game stops on
+  // its own (or from the tray) the UI gets an event, no polling required.
+  let app_handle = app.clone();
+
+  std::thread::spawn(move || {
+    match child.wait() {
+      Ok(status) if status.success() => crate::diag::info("game exited normally"),
+      Ok(status) => crate::diag::error(format!("game exited with status {status}")),
+      Err(error) => crate::diag::error(format!("game wait failed: {error}")),
+    }
+
+    clear_pid_file(pid);
+    let _ = app_handle.emit("game-exited", pid);
+  });
+
+  Ok(())
+}
+
+/// Server ids come from the launcher API; keep them to a safe charset because
+/// they end up in a hosts file line.
+fn valid_server_id(value: &str) -> bool {
+  !value.is_empty()
+    && value.len() <= 32
+    && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn proxy_ipv4() -> Option<String> {
+  use std::net::ToSocketAddrs;
+
+  (PROXY_HOST, 25565)
+    .to_socket_addrs()
+    .ok()?
+    .find(|addr| addr.is_ipv4())
+    .map(|addr| addr.ip().to_string())
+}
+
+/// Writes a one-line hosts file mapping `<id>.play.fasberry.fun` to the proxy,
+/// so the game can connect to the virtual host without extra DNS records.
+fn prepare_server_hosts(game_dir: &Path, id: &str) -> Result<PathBuf, String> {
+  let ip = proxy_ipv4().ok_or_else(|| format!("Не удалось разрешить {PROXY_HOST}"))?;
+  let host = format!("{id}{SERVER_SUFFIX}");
+  let path = game_dir.join("logs").join("hosts");
+
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+
+  fs::write(&path, format!("{ip} {host}\n")).map_err(|e| e.to_string())?;
+  crate::diag::info(format!("server target {host} -> {ip}"));
+  Ok(path)
+}
+
+/// Game window size: the monitor work area minus window decorations, so the
+/// client opens wide instead of exclusive fullscreen.
+fn game_window_size(app: &AppHandle) -> Option<(u32, u32)> {
+  let monitor = app.primary_monitor().ok().flatten()?;
+  let scale = monitor.scale_factor();
+  let area = monitor.work_area();
+
+  let width = (f64::from(area.size.width) / scale).round() as u32;
+  let height = (f64::from(area.size.height) / scale).round() as u32;
+
+  Some((width.saturating_sub(24).max(640), height.saturating_sub(48).max(480)))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentOverview {
+  /// Bundle name -> ready | outdated | missing, from the last successful sync.
+  bundles: std::collections::HashMap<String, String>,
+}
+
+#[tauri::command]
+pub async fn content_overview(app: AppHandle) -> Result<ContentOverview, String> {
+  let game_dir = get_game_dir();
+  let manifest = fetch_content_manifest(&app).await?;
+  let state = read_bundle_state(&game_dir);
+  let mut bundles = std::collections::HashMap::new();
+
+  for (name, info) in &manifest.bundles {
+    let status = match state.get(name) {
+      Some(version) if version == &info.version => "ready",
+      Some(_) => "outdated",
+      None => "missing",
+    };
+
+    bundles.insert(name.clone(), status.to_string());
+  }
+
+  Ok(ContentOverview { bundles })
+}
+
+#[tauri::command]
+pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, server: Option<String>) -> Result<(), String> {
+  CANCEL.store(false, Ordering::Relaxed);
+  let ram_mb = ram_mb.unwrap_or(4096).clamp(1024, 16 * 1024);
+
+  let server = server
+    .map(|value| value.trim().to_ascii_lowercase())
+    .filter(|value| valid_server_id(value));
+
+  crate::diag::info(format!(
+    "play_action start: nickname={nickname} ram={ram_mb} server={}",
+    server.as_deref().unwrap_or("auto")
+  ));
+
+  match run_play(&app, &nickname, ram_mb, server.as_deref()).await {
+    Ok(()) => Ok(()),
+    Err(error) => {
+      crate::diag::error(&format!("play_action failed: {error}"));
+      Err(format!("{error}\nЛог: {}", crate::diag::path_display()))
+    }
+  }
+}
+
+async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&str>) -> Result<(), String> {
+  let game_dir = get_game_dir();
+  ensure_single_instance(&game_dir)?;
+
+  emit(app, "Подготовка…", 0.0);
+  fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+
+  let (manifest, client) = install_client(app, &game_dir).await?;
+  install_fabric(app, &game_dir).await?;
+  install_libraries(app, &game_dir, &manifest).await?;
+  sync_content(app, &game_dir, server).await?;
+  install_assets(app, &game_dir, &manifest).await?;
+
+  emit(app, "Финальная настройка…", 92.0);
+  ensure_pack_enabled(server).map_err(|e| format!("Ресурс-пак: {e}"))?;
+
+  launch_game(app, &game_dir, &client, &manifest, nickname, ram_mb, server)
 }

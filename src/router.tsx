@@ -1,0 +1,64 @@
+import { RouteDefinition } from "@solidjs/router";
+import { Main } from "./pages/main";
+import { News } from "./pages/news";
+import { Ctx } from "@reatom/core";
+import { Auth } from "./pages/auth";
+import { MainLayout } from "./shared/components/layout";
+
+type SolidLoadArgs = Parameters<Exclude<RouteDefinition['preload'], undefined>>[0];
+
+export type AppRoute = Omit<RouteDefinition, 'preload'> & {
+  preload?: (ctx: Ctx, args: SolidLoadArgs) => void;
+  metadata?: {
+    title: string;
+    origin: string;
+  }
+  children?: AppRoute[];
+};
+
+export const ROUTES: AppRoute[] = [
+  {
+    path: "/",
+    component: (props) => <MainLayout {...props} />,
+    children: [
+      {
+        path: "/",
+        component: Main,
+        metadata: {
+          origin: "main",
+          title: "Главная"
+        },
+      },
+      {
+        path: "/news",
+        component: () => <News />,
+        metadata: {
+          origin: "news",
+          title: "Новости"
+        }
+      },
+    ]
+  },
+  {
+    path: "/auth",
+    component: () => <Auth />,
+    metadata: {
+      origin: "auth",
+      title: "Авторизация",
+    }
+  }
+]
+
+export const injectCtx = (ctx: Ctx, routes: AppRoute[]): RouteDefinition[] => routes.map((route: AppRoute): RouteDefinition => {
+  const { preload, children, ...rest } = route;
+
+  return {
+    ...rest,
+    preload: preload
+      ? (args: SolidLoadArgs) => preload(ctx, args)
+      : undefined,
+    children: children
+      ? injectCtx(ctx, children)
+      : undefined,
+  };
+});

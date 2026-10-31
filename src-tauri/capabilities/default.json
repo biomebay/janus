@@ -19,6 +19,9 @@
     "core:window:allow-set-title",
     "core:window:allow-start-dragging",
     "core:window:allow-set-resizable",
-    "core:window:allow-toggle-maximize"
+    "core:window:allow-toggle-maximize",
+    "core:app:allow-version",
+    "core:app:default",
+    "shell:default"
   ]
 }

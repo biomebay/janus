@@ -1,0 +1,247 @@
+use crate::common::{download_file, get_game_dir, verify_sha256, Progress};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use tauri::AppHandle;
+
+/// Authenticated manifest endpoint: returns the content list with presigned
+/// URLs, so the volume bucket does not have to be public.
+pub(crate) const CONTENT_MANIFEST_URL: &str = "https://api.fasberry.fun/static/manifest";
+
+const PACK_PREFIX: &str = "resourcepacks/";
+/// Pack used when a server ships no own pack.
+const BASE_PACK: &str = "generated.zip";
+// 1.20.x expects a JSON array of strings here; the object form is 1.21+ only and
+// makes vanilla fail with "Expected a string but was BEGIN_OBJECT".
+fn options_line(name: &str) -> String {
+  format!(r#"resourcePacks:["file/{name}"]"#)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackMeta {
+  pub url: String,
+  pub sha256: String,
+  #[serde(default)]
+  pub size: Option<u64>,
+  pub version: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum PackCheckState {
+  Current { meta: PackMeta },
+  Outdated { remote: PackMeta, current_version: Option<String> },
+  Unknown { reason: String },
+}
+
+#[derive(Deserialize)]
+struct ApiEnvelope<T> {
+  data: T,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Manifest {
+  pub files: Vec<FileInfo>,
+}
+
+#[derive(Deserialize, Clone)]
+pub(crate) struct FileInfo {
+  pub path: String,
+  pub hash: String,
+  pub url: String,
+}
+
+fn resources_dir() -> PathBuf {
+  get_game_dir().join("resourcepacks")
+}
+
+/// Per-server packs are named `<server>.zip`; the base pack keeps its old name.
+fn pack_name(server: Option<&str>) -> String {
+  match server {
+    Some(id) if !id.is_empty() => format!("{id}.zip"),
+    _ => BASE_PACK.to_string(),
+  }
+}
+
+fn meta_path(name: &str) -> PathBuf {
+  let stem = name.strip_suffix(".zip").unwrap_or(name);
+
+  if stem == "generated" {
+    resources_dir().join("pack.meta.json")
+  } else {
+    resources_dir().join(format!("pack.meta.{stem}.json"))
+  }
+}
+
+fn read_meta(path: &std::path::Path) -> Option<PackMeta> {
+  fs::read_to_string(path)
+    .ok()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+}
+
+async fn fetch_manifest(app: &AppHandle) -> Result<Manifest, String> {
+  crate::retry::with_retry(app, "Манифест контента", || Box::pin(async {
+    let response = crate::common::http_get(CONTENT_MANIFEST_URL).await?;
+
+    if response.status().as_u16() == 401 {
+      let _ = crate::auth::delete_token();
+      return Err("Сессия истекла, войдите заново".to_string());
+    }
+
+    response
+      .error_for_status()
+      .map_err(|e| e.to_string())?
+      .json::<ApiEnvelope<Manifest>>()
+      .await
+      .map(|envelope| envelope.data)
+      .map_err(|e| format!("Манифест контента: {e}"))
+  }))
+  .await
+}
+
+/// Picks the selected server's pack, falling back to the base one.
+/// Returns the file name to install plus its remote meta.
+async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(String, PackMeta), String> {
+  let manifest = fetch_manifest(app).await?;
+
+  let wanted = format!("{PACK_PREFIX}{}", pack_name(server));
+  let fallback = format!("{PACK_PREFIX}{BASE_PACK}");
+
+  let path = manifest
+    .files
+    .iter()
+    .find(|file| file.path == wanted)
+    .map(|file| file.path.clone())
+    .or_else(|| {
+      manifest
+        .files
+        .iter()
+        .find(|file| file.path == fallback)
+        .map(|file| file.path.clone())
+    })
+    .ok_or("Манифест не содержит ресурс-пак")?;
+
+  let entry = manifest
+    .files
+    .into_iter()
+    .find(|file| file.path == path)
+    .ok_or("Манифест не содержит ресурс-пак")?;
+
+  let name = entry.path.trim_start_matches(PACK_PREFIX).to_string();
+  let version: String = entry.hash.chars().take(8).collect();
+
+  Ok((
+    name,
+    PackMeta {
+      url: entry.url,
+      sha256: entry.hash,
+      size: None,
+      version,
+    },
+  ))
+}
+
+/// Guarantees the installed pack is registered as active in the game's
+/// `options.txt` (vanilla picks it up on the next launch, no mod needed).
+pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
+  let dir = resources_dir();
+  let preferred = pack_name(server);
+
+  let name = if dir.join(&preferred).is_file() {
+    preferred
+  } else if dir.join(BASE_PACK).is_file() {
+    BASE_PACK.to_string()
+  } else {
+    // Nothing installed yet: leave options.txt alone.
+    return Ok(());
+  };
+
+  let options_path = get_game_dir().join("options.txt");
+  let content = fs::read_to_string(&options_path).unwrap_or_default();
+  let enabled = options_line(&name);
+
+  let mut lines: Vec<String> = Vec::with_capacity(content.lines().count() + 1);
+  let mut replaced = false;
+
+  for line in content.lines() {
+    if line.starts_with("resourcePacks:") {
+      replaced = true;
+      lines.push(enabled.clone());
+    } else {
+      lines.push(line.to_string());
+    }
+  }
+  if !replaced {
+    lines.push(enabled);
+  }
+
+  fs::write(&options_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCheckState, String> {
+  let (name, remote) = resolve_remote_meta(&app, server.as_deref()).await?;
+  let target = resources_dir().join(&name);
+
+  let installed = read_meta(&meta_path(&name))
+    .filter(|meta| verify_sha256(&target, &meta.sha256));
+
+  match installed {
+    Some(meta) if meta.sha256 == remote.sha256 => Ok(PackCheckState::Current { meta: remote }),
+    Some(meta) => Ok(PackCheckState::Outdated {
+      remote,
+      current_version: Some(meta.version),
+    }),
+    None => Ok(PackCheckState::Outdated {
+      remote,
+      current_version: None,
+    }),
+  }
+}
+
+/// Streams the current pack into `resourcepacks/<name>`, verifies the hash,
+/// stores local meta and registers the pack as active.
+#[tauri::command]
+pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackMeta, String> {
+  let (name, remote) = resolve_remote_meta(&app, server.as_deref()).await?;
+  let target = resources_dir().join(&name);
+  let dir = resources_dir();
+  fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+  let mut downloaded = false;
+
+  for attempt in 1..=crate::retry::ATTEMPTS {
+    let mut progress = Progress::new(&app, "pack-progress", "Загрузка ресурс-пака…", 0.0, 100.0);
+
+    if let Err(error) = download_file(&remote.url, &target, Some(&mut progress)).await {
+      if attempt == crate::retry::ATTEMPTS {
+        return Err(error);
+      }
+    } else if verify_sha256(&target, &remote.sha256) {
+      downloaded = true;
+      break;
+    }
+
+    let _ = fs::remove_file(&target);
+
+    if attempt < crate::retry::ATTEMPTS {
+      crate::retry::emit(&app, format!("Пак: повтор загрузки {attempt}/{}", crate::retry::ATTEMPTS), 0.0);
+      tokio::time::sleep(std::time::Duration::from_millis(400 * 2u64.pow(attempt - 1))).await;
+    }
+  }
+
+  if !downloaded {
+    return Err("Хэш загруженного ресурс-пака не совпал, попробуйте ещё раз".into());
+  }
+
+  fs::write(
+    meta_path(&name),
+    serde_json::to_string(&remote).map_err(|e| e.to_string())?,
+  )
+  .map_err(|e| e.to_string())?;
+
+  ensure_pack_enabled(server.as_deref())?;
+
+  Ok(remote)
+}

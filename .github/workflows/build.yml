@@ -1,0 +1,105 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: release channel
+        type: choice
+        options: [dev, prod]
+        default: dev
+      target:
+        description: what to build
+        type: choice
+        options: [all, macos, windows]
+        default: all
+      arch:
+        description: macOS arch
+        type: choice
+        options: [arm64, x64, universal]
+        default: arm64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    # Set RUNNER_MACOS to a self-hosted label (e.g. [self-hosted, macOS]) to skip hosted minutes.
+    runs-on: ${{ vars.RUNNER_MACOS || 'macos-latest' }}
+    if: ${{ github.event_name == 'push' || github.event.inputs.target == 'all' || github.event.inputs.target == 'macos' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Cache bun
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - name: Cache rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: macos-arm64
+
+      - run: bun install --frozen-lockfile
+      - run: cp -f .env.public .env
+      - name: Build and publish
+        env:
+          S3_ENDPOINT: ${{ vars.S3_ENDPOINT || 'https://volume.fasberry.fun' }}
+          S3_BUCKET: ${{ vars.S3_BUCKET || 'releases' }}
+          S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
+          S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+        run: bun tools/build --target macos --channel "${{ github.event.inputs.channel || 'prod' }}" --arch "${{ github.event.inputs.arch || 'arm64' }}" --publish
+
+  windows:
+    runs-on: ${{ vars.RUNNER_WINDOWS || 'windows-latest' }}
+    if: ${{ github.event_name == 'push' || github.event.inputs.target == 'all' || github.event.inputs.target == 'windows' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Cache bun
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - name: Cache rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: windows-x86_64
+
+      - run: bun install --frozen-lockfile
+      - run: cp .env.public .env
+        shell: bash
+      - name: Build and publish
+        shell: bash
+        env:
+          S3_ENDPOINT: ${{ vars.S3_ENDPOINT || 'https://volume.fasberry.fun' }}
+          S3_BUCKET: ${{ vars.S3_BUCKET || 'releases' }}
+          S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
+          S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+        run: bun tools/build --target windows --channel "${{ github.event.inputs.channel || 'prod' }}" --publish

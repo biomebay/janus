@@ -2,17 +2,20 @@ import { reatomAsync, withCache, withDataAtom, withStatusesAtom } from "@reatom/
 import { atom } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
 import { client } from "../lib/client"
+import { toast } from "solid-sonner"
 
-export const newsState = atom(null, "newsState").pipe(
+export type NewsPayload = { id: string, imageUrl: string, title: string }
+
+export const $newsState = atom(null, "newsState").pipe(
   withAssign((_, name) => ({
     inView: atom(false, `${name}.inView`)
   }))
 )
-export const news = atom(null, "news").pipe(
+export const $news = atom(null, "news").pipe(
   withAssign((_, name) => ({
     fetch: reatomAsync(async (ctx) => {
       const res = await ctx.schedule(() =>
-        client("shared/news/list").json<WrapRes<{ data: any[], meta: any }>>()
+        client("news/list").json<WrapRes<{ data: NewsPayload[], meta: any }>>()
       )
 
       if ("error" in res) throw new Error(res.error)
@@ -25,3 +28,12 @@ export const news = atom(null, "news").pipe(
     )
   }))
 )
+$news.fetch.onReject.onCall((_ctx, e) => {
+  toast.error(`Новости: ${e}`)
+})
+
+export const $newsLatest = atom((ctx) => {
+  const data = ctx.spy($news.fetch.dataAtom)?.data
+  if (!data) return null;
+  return data[0]
+})

@@ -21,10 +21,9 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "baseUrl": ".",
     "paths": {
       "tailwind-variants": [
-        "node_modules/tailwind-variants/dist/lite"
+        "./node_modules/tailwind-variants/dist/lite"
       ]
     }
   },

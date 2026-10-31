@@ -1,0 +1,97 @@
+import { reatomAsync, withStatusesAtom } from "@reatom/async"
+import { atom } from "@reatom/core"
+import { withAssign } from "@reatom/primitives"
+import { invoke } from "@tauri-apps/api/core"
+import { toast } from "solid-sonner"
+import { $playTarget } from "./main.model"
+
+export type PackMetaPayload = {
+  url: string,
+  sha256: string,
+  size: number | null,
+  version: string,
+}
+
+export type PackCheckPayload =
+  | { status: "current", meta: PackMetaPayload }
+  | { status: "outdated", remote: PackMetaPayload, currentVersion: string | null }
+  | { status: "unknown", reason: string }
+
+export type PackProgressPayload = {
+  message: string,
+  percentage: number,
+  received?: number,
+  total?: number,
+  bytesPerSecond?: number,
+}
+
+export const $packState = atom(null, "packState").pipe(
+  withAssign((_, name) => ({
+    check: atom<PackCheckPayload | null>(null, `${name}.check`),
+    progress: atom<PackProgressPayload | null>(null, `${name}.progress`),
+  }))
+)
+
+export const $pack = atom(null, "pack").pipe(
+  withAssign((_, name) => ({
+    check: reatomAsync(async (ctx): Promise<PackCheckPayload> => {
+      const server = ctx.get($playTarget)
+      const res: PackCheckPayload = await ctx.schedule(() =>
+        invoke<PackCheckPayload>("pack_check", { server })
+      )
+      $packState.check(ctx, res)
+      return res
+    }, `${name}.check`).pipe(
+      withStatusesAtom(),
+    ),
+    update: reatomAsync(async (ctx): Promise<PackMetaPayload> => {
+      await ctx.schedule(() => invoke("pack_update"))
+
+      const server = ctx.get($playTarget)
+      const res: PackCheckPayload = await ctx.schedule(() =>
+        invoke<PackCheckPayload>("pack_check", { server })
+      )
+      $packState.check(ctx, res)
+      $packState.progress(ctx, null)
+      if (res.status !== "current" && res.status !== "outdated") {
+        throw new Error(res.reason)
+      }
+      return res.status === "current" ? res.meta : res.remote
+    }, `${name}.update`).pipe(
+      withStatusesAtom(),
+    ),
+  }))
+)
+export const packCheckingAtom = atom((ctx) => Boolean(ctx.spy($pack.check.statusesAtom).isPending), "packCheckingAtom")
+export const packUpdatingAtom = atom((ctx) => Boolean(ctx.spy($pack.update.statusesAtom).isPending), "packUpdatingAtom")
+
+$pack.check.onReject.onCall((ctx, e) => {
+  $packState.check(ctx, { status: "unknown", reason: String(e) })
+  toast.error(`Ресурс-пак: ${e}`)
+})
+
+$pack.update.onFulfill.onCall((_ctx, meta) => {
+  toast.success(`Ресурс-пак обновлён · v${meta.version}`)
+})
+
+$pack.update.onReject.onCall((ctx, e) => {
+  $packState.progress(ctx, null)
+  toast.error(`Ресурс-пак: ${e}`)
+})
+
+export const $packLabel = atom((ctx) => {
+  const check = ctx.spy($packState.check)
+
+  if (!check) return "Проверяем ресурс-пак…"
+  if (check.status === "current") return `Ресурс-пак актуален · v${check.meta.version}`
+  if (check.status === "outdated") {
+    return check.currentVersion
+      ? `Ресурс-пак: доступно обновление · v${check.remote.version}`
+      : `Ресурс-пак не установлен · v${check.remote.version}`
+  }
+  return "Ресурс-пак: статус недоступен"
+})
+
+export const $packOutdated = atom((ctx) => {
+  return ctx.spy($packState.check)?.status === "outdated"
+})

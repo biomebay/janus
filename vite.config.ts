@@ -3,8 +3,16 @@ import UnoCSS from 'unocss/vite'
 import svg from '@neodx/svg/vite';
 import solidPlugin from 'vite-plugin-solid';
 import devtools from 'solid-devtools/vite';
+import { analyzer } from 'vite-bundle-analyzer'
 
 const host = process.env.TAURI_DEV_HOST;
+
+const CHUNK_MAP: Record<string, string[]> = {
+  'framework': ['solid-js', '@solidjs'],
+  'reatom': ['@reatom'],
+  'ui-core': ['corvu', 'tailwind-variants', 'clsx', 'tailwind-merge', 'kobalte'],
+  'tauri': ['tauri', '@tauri-apps']
+};
 
 export default defineConfig(async () => ({
   plugins: [
@@ -17,7 +25,8 @@ export default defineConfig(async () => ({
       fileName: '{name}.{hash:8}.svg',
       metadata: 'src/shared/sprite.gen.ts',
       resetColors: false
-    })
+    }),
+    analyzer({ enabled: false, openAnalyzer: true })
   ],
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   // 1. prevent Vite from obscuring rust errors
@@ -28,7 +37,11 @@ export default defineConfig(async () => ({
   server: {
     port: 1420,
     strictPort: true,
-    host: host || false,
+    // TAURI_DEV_HOST = address advertised to remote dev clients (HMR + ws);
+    // the server itself must bind inside the VM, so always 0.0.0.0 there.
+    host: host ? "0.0.0.0" : false,
+    // accept the remote launcher (or webview) coming from the LAN in dev mode
+    allowedHosts: host ? true : undefined,
     hmr: host
       ? {
         protocol: "ws",
@@ -44,13 +57,11 @@ export default defineConfig(async () => ({
     target: "esnext",
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return;
-
-          if (id.includes('node_modules/solid-js')) return 'solid-core';
-          if (id.includes('reatom')) return 'reatom';
-
-          return 'libs-vendor';
+        manualChunks(id: string) {
+          for (const [chunkName, packages] of Object.entries(CHUNK_MAP)) {
+            if (packages.some(pkg => id.includes(pkg))) return chunkName;
+          }
+          return 'vendor';
         }
       }
     }

@@ -1,25 +1,50 @@
 import 'virtual:uno.css'
-import '@unocss/reset/tailwind-v4.css'
 import "./index.css"
 
-import { render } from 'solid-js/web';
-import 'solid-devtools';
-import { App } from "./app";
-import { createCtx } from "@reatom/core"
-import { reatomContext } from '@reatom/npm-solid-js'
+import { render, Show } from 'solid-js/web';
+import { createCtx, Ctx } from "@reatom/core"
+import { reatomContext, useAtom } from '@reatom/npm-solid-js'
+import { Router } from "@solidjs/router";
+import { Wrapper } from './shared/components/layout';
+import { Component, ParentComponent } from 'solid-js';
+import { appState, globalState, app } from './shared/app.model';
+import { LoaderSpin } from './shared/ui/loader';
+import { Toaster } from './shared/ui/sonner';
+
+const ReatomWrapper: ParentComponent<{ ctx: Ctx }> = (props) => 
+  <reatomContext.Provider value={props.ctx}>{props.children}</reatomContext.Provider>
+
+const RouterEntry = () => {
+  const [isLoading] = useAtom(appState.isLoading);
+  const [routes] = useAtom(appState.routes)
+
+  return (
+    <Show when={!isLoading()} fallback={<LoaderSpin />}>
+      <Router>{routes()}</Router>
+    </Show>
+  )
+}
+
+const Entrypoint: Component<{ ctx: Ctx }> = (props) => (
+  <ReatomWrapper ctx={props.ctx}>
+    <Wrapper>
+      <RouterEntry />
+    </Wrapper>
+    <Toaster position='bottom-center' visibleToasts={2} />
+  </ReatomWrapper>
+)
 
 async function start() {
   const ctx = createCtx()
 
   if (import.meta.env.DEV) {
-    const { connectLogger } = await import("@reatom/logger")
-    connectLogger(ctx)
+    await import("@reatom/logger").then(r => r.connectLogger(ctx))
+    await import("solid-devtools")
   }
 
-  render(() => (
-    <reatomContext.Provider value={ctx}>
-      <App />
-    </reatomContext.Provider>
-  ), document.getElementById('root')!)
+  app.init(ctx);
+  
+  render(() => <Entrypoint ctx={ctx} />, document.getElementById('root')!)
+  globalState.isInited(ctx, true);
 }
-start()
+start().catch((e) => console.error("Failed to start app:", e))

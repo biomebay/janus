@@ -1,0 +1,337 @@
+use futures_util::StreamExt;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+pub const FOLDER_NAME: &str = ".fasberry";
+
+pub static CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub fn is_cancelled() -> bool {
+  CANCEL.load(Ordering::Relaxed)
+}
+
+pub fn ensure_not_cancelled() -> Result<(), String> {
+  if is_cancelled() {
+    Err("Загрузка отменена".into())
+  } else {
+    Ok(())
+  }
+}
+
+pub fn api_base() -> &'static str {
+  "https://api.fasberry.fun"
+}
+
+/// Requests to our own API/volume must carry the launcher session token.
+pub fn needs_auth(url: &str) -> bool {
+  url.starts_with(api_base()) || url.starts_with("https://volume.fasberry.fun")
+}
+
+pub fn http_client() -> Result<&'static reqwest::Client, String> {
+  static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+  CLIENT
+    .get_or_init(|| {
+      reqwest::Client::builder()
+        .user_agent("fasberry-launcher/0.1.0")
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(180))
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(|e| e.clone())
+}
+
+pub async fn http_get(url: &str) -> Result<reqwest::Response, String> {
+  let mut request = http_client()?.get(url);
+
+  if needs_auth(url) {
+    if let Some(token) = crate::auth::load_token() {
+      request = request.header("Authorization", format!("Bearer {token}"));
+    }
+  }
+
+  request
+    .send()
+    .await
+    .map_err(|e| crate::diag::describe_reqwest(url, &e))
+}
+
+/// Launcher config directory: holds config.json and settings.json, independent
+/// of where the game itself is installed.
+pub fn launcher_dir() -> PathBuf {
+  directories::BaseDirs::new()
+    .map(|base| base.config_dir().join(FOLDER_NAME))
+    .unwrap_or_else(|| PathBuf::from(FOLDER_NAME))
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LauncherConfig {
+  #[serde(default)]
+  game_dir: Option<String>,
+}
+
+fn launcher_config_path() -> PathBuf {
+  launcher_dir().join("config.json")
+}
+
+fn read_launcher_config() -> LauncherConfig {
+  std::fs::read_to_string(launcher_config_path())
+    .ok()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_default()
+}
+
+fn write_launcher_config(config: &LauncherConfig) -> Result<(), String> {
+  let path = launcher_config_path();
+
+  if let Some(dir) = path.parent() {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+  }
+
+  let raw = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
+  std::fs::write(&path, raw).map_err(|e| e.to_string())
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+  if let Some(rest) = raw.strip_prefix("~/") {
+    if let Some(home) = directories::BaseDirs::new().map(|base| base.home_dir().to_path_buf()) {
+      return home.join(rest);
+    }
+  }
+
+  PathBuf::from(raw)
+}
+
+/// Directory the game is installed into: the configured one, or the launcher's
+/// own directory when nothing is set.
+pub fn get_game_dir() -> PathBuf {
+  read_launcher_config()
+    .game_dir
+    .map(|raw| expand_home(&raw))
+    .filter(|path| !path.as_os_str().is_empty())
+    .unwrap_or_else(launcher_dir)
+}
+
+/// Stores the game directory override. Empty path resets to the default.
+pub fn set_game_dir(raw: Option<&str>) -> Result<PathBuf, String> {
+  let mut config = read_launcher_config();
+
+  let dir = match raw.map(str::trim).filter(|value| !value.is_empty()) {
+    Some(value) => {
+      let dir = expand_home(value);
+      std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Не удалось создать {}: {e}", dir.display()))?;
+      config.game_dir = Some(dir.display().to_string());
+      dir
+    }
+    None => {
+      config.game_dir = None;
+      launcher_dir()
+    }
+  };
+
+  write_launcher_config(&config)?;
+  Ok(dir)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressPayload {
+  pub message: String,
+  pub percentage: f64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub received: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub total: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub bytes_per_second: Option<u64>,
+}
+
+pub fn emit_progress(app: &AppHandle, event: &str, payload: ProgressPayload) {
+  app.emit(event, payload).ok();
+}
+
+pub fn verify_sha256(path: &Path, expected: &str) -> bool {
+  let Ok(mut file) = fs::File::open(path) else {
+    return false;
+  };
+  let mut hasher = Sha256::new();
+  if std::io::copy(&mut file, &mut hasher).is_err() {
+    return false;
+  }
+  hex::encode(hasher.finalize()) == expected
+}
+
+/// Throttled progress reporter for a single streamed download.
+/// Maps `received/total` into a percentage window `[from, to]`.
+pub struct Progress<'a> {
+  app: &'a AppHandle,
+  event: &'static str,
+  message: String,
+  from: f64,
+  to: f64,
+  last_emit: Instant,
+  last_bytes: u64,
+}
+
+impl<'a> Progress<'a> {
+  pub fn new(app: &'a AppHandle, event: &'static str, message: impl Into<String>, from: f64, to: f64) -> Self {
+    Progress {
+      app,
+      event,
+      message: message.into(),
+      from,
+      to,
+      last_emit: Instant::now(),
+      last_bytes: 0,
+    }
+  }
+
+  pub fn tick(&mut self, received: u64, total: Option<u64>, force: bool) {
+    let now = Instant::now();
+    let dt = now.duration_since(self.last_emit);
+    if !force && dt < Duration::from_millis(150) {
+      return;
+    }
+
+    let percentage = total.map_or(self.from, |t| {
+      if t == 0 {
+        self.to
+      } else {
+        self.from + (received as f64 / t as f64) * (self.to - self.from)
+      }
+    });
+    let bytes_per_second = if dt.as_secs_f64() > 0.0 {
+      Some((received.saturating_sub(self.last_bytes) as f64 / dt.as_secs_f64()) as u64)
+    } else {
+      None
+    };
+
+    emit_progress(
+      self.app,
+      self.event,
+      ProgressPayload {
+        message: self.message.clone(),
+        percentage,
+        received: Some(received),
+        total,
+        bytes_per_second,
+      },
+    );
+
+    self.last_emit = now;
+    self.last_bytes = received;
+  }
+}
+
+/// Downloads `url` into `path`. Writes to a `<name>.part` sibling first, so
+/// cancelation/never leaves a truncated file pretending to be complete.
+pub async fn download_file(
+  url: &str,
+  path: &Path,
+  mut progress: Option<&mut Progress<'_>>, // ex. `Обновление 2.1 МБ / 9.4 МБ · 43%`
+) -> Result<(), String> {
+  ensure_not_cancelled()?;
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  if path.exists() {
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+  }
+
+  let partial = path.with_file_name(format!(
+    "{}.part",
+    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into())
+  ));
+  let result = download_to(url, &partial, progress.as_deref_mut()).await;
+
+  match &result {
+    Ok(()) => {
+      fs::rename(&partial, path)
+        .or_else(|_| {
+          fs::copy(&partial, path).map(|_| {
+            let _ = fs::remove_file(&partial);
+          })
+        })
+        .map_err(|e| e.to_string())?;
+      Ok(())
+    }
+    Err(e) => {
+      let _ = fs::remove_file(&partial);
+      Err(e.clone())
+    }
+  }
+}
+
+async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<'_>>) -> Result<(), String> {
+  ensure_not_cancelled()?;
+
+  let response = http_get(url).await?;
+
+  if !response.status().is_success() {
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    let snippet: String = body.chars().take(200).collect();
+    let message = format!("{url}: HTTP {status} {snippet}");
+
+    crate::diag::error(&message);
+    return Err(message);
+  }
+  let total = response.content_length();
+
+  let mut file = fs::File::create(path).map_err(|e| e.to_string())?;
+  let mut received: u64 = 0;
+  let mut chunks = response.bytes_stream();
+  while let Some(item) = chunks.next().await {
+    ensure_not_cancelled()?;
+    let chunk = item.map_err(|e| e.to_string())?;
+    file.write_all(&chunk).map_err(|e| e.to_string())?;
+    received += chunk.len() as u64;
+    if let Some(p) = progress.as_deref_mut() {
+      p.tick(received, total, false);
+    }
+  }
+  if let Some(p) = progress.as_deref_mut() {
+    p.tick(received, total, true);
+  }
+  Ok(())
+}
+
+/// `true` when the file already matches the expected sha1 (or no hash is known).
+pub fn verify_sha1_opt(path: &Path, expected: Option<&str>) -> bool {
+  match expected {
+    Some(hash) => path.exists() && verify_sha1(path, hash),
+    None => path.exists(),
+  }
+}
+
+pub fn verify_sha1(path: &Path, expected: &str) -> bool {
+  use sha1::{Digest, Sha1};
+
+  let Ok(mut file) = fs::File::open(path) else {
+    return false;
+  };
+
+  let mut hasher = Sha1::new();
+  if std::io::copy(&mut file, &mut hasher).is_err() {
+    return false;
+  }
+
+  hex::encode(hasher.finalize()) == expected
+}
+
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+  let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+  serde_json::from_str(&raw).map_err(|e| e.to_string())
+}

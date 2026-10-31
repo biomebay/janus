@@ -1,40 +1,104 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Component, For, Show } from "solid-js";
+import { tv } from "tailwind-variants";
+import { useMatch, useNavigate } from "@solidjs/router";
+import { AppRoute, ROUTES } from "../../router.tsx";
+import { Transition } from "solid-transition-group"
+import { $settings, SYSTEM_ACTIONS } from "./settings.model.ts";
+import { Settings } from "./settings.tsx";
+import { useAtomAccessor } from "../lib/utils.ts";
 
-const appWindow = getCurrentWindow();
+const buttonVariant = tv({
+  base: `flex items-center cursor-pointer pointer-events-auto justify-center`,
+  variants: {
+    variant: { default: "text-white/40", active: "text-white" }
+  },
+  defaultVariants: { variant: "default" }
+})
 
-const Logotype = () => {
+const InternalHeaderItem: Component<{ title: string, path: string }> = (props) => {
+  const match = useMatch(() => props.path);
+  const navigate = useNavigate();
+
   return (
-    <a
-      aria-label="Перейти на главную"
-      href="/"
-      class="flex h-full w-fit items-center gap-2"
+    <button
+      class={buttonVariant({ variant: Boolean(match()) ? "active" : "default" })}
+      onClick={() => navigate(props.path, { scroll: false })}
     >
-      <img src="/favicon.ico" width={40} height={40} alt="" class="min-w-10 w-10 max-h-10 min-h-10" />
-      <p class="font-[PIXY] text-white self-end text-3xl">
-        Fasberry
-      </p>
-    </a>
+      <p class="uppercase leading-5 text-2xl font-semibold select-none">{props.title}</p>
+    </button>
+  )
+}
+
+const extractValidRoutes = (routes: AppRoute[], targets: string[]): AppRoute[] => {
+  return routes.reduce((acc, route) => {
+    const validChildren = route.children ? extractValidRoutes(route.children, targets) : [];
+    const isValidOrigin = route.metadata && targets.includes(route.metadata.origin);
+
+    if (isValidOrigin) {
+      acc.push({ ...route, children: validChildren });
+    } else if (validChildren.length > 0) {
+      acc.push(...validChildren);
+    }
+
+    return acc;
+  }, [] as AppRoute[]);
+};
+
+const PagesList = () => {
+  const isOpen = useAtomAccessor($settings.isOpen);
+  const exacted = extractValidRoutes(ROUTES, ["main", "news"]);
+
+  return (
+    <div class="flex items-end justify-center h-full w-1/3 overflow-hidden relative">
+      <Transition name="slide-up">
+        <Show when={!isOpen()}>
+          <div class="flex items-end justify-center h-full gap-6 w-full">
+            <For each={exacted}>
+              {({ metadata, path }) => <InternalHeaderItem title={metadata!.title} path={path} />}
+            </For>
+          </div>
+        </Show>
+      </Transition>
+    </div>
+  )
+}
+
+const SystemButton: Component<typeof SYSTEM_ACTIONS[number]> = (props) => {
+  return (
+    <button
+      class="select-none text-white pointer-events-auto h-8 py-1 px-4 text-[16px] font-semibold hover:bg-white/20 cursor-pointer"
+      onClick={props.event}
+    >
+      {props.label}
+    </button>
+  )
+}
+
+const SystemEnd = () => {
+  return (
+    <div class="flex bg-white/10 rounded-xl overflow-hidden items-center justify-between *:last:bg-red-700 *:last:hover:bg-red-800">
+      <For each={SYSTEM_ACTIONS}>
+        {(action) => <SystemButton label={action.label} event={action.event} />}
+      </For>
+    </div>
   )
 }
 
 export const AppHeader = () => {
   return (
-    <header
-      data-tauri-drag-region
-      class="sticky top-4 h-12 min-h-12 max-h-12 z-10 flex items-center justify-between w-full px-4"
-    >
-      <Logotype />
-      <div class='flex items-center justify-between gap-2'>
-        <div class='flex bg-white/10 rounded-3xl hover:bg-white/20 text-[14px] px-3 py-1 cursor-pointer font-semibold text-white'>
-          <p>Настройки</p>
+    <header class="relative flex items-end justify-between w-full px-4 sticky min-h-14 z-51">
+      <div data-tauri-drag-region class="absolute inset-0 z-0" />
+      <div class="relative z-10 flex w-full justify-between items-end h-full pointer-events-none">
+        <div class="flex h-full z-10 select-none w-1/3 items-end gap-2">
+          <img src="/favicon.ico" width={40} height={40} alt="" class="min-w-10 w-10 max-h-10 min-h-10" />
+          <p class="font-[PIXY] leading-6 text-white self-end text-3xl">
+            Fasberry
+          </p>
         </div>
-        <div
-          class="flex bg-white/10 rounded-3xl overflow-hidden *:hover:bg-white/20 text-[14px] font-semibold *:cursor-pointer
-          text-white items-center justify-between *:px-2 *:first:pl-3 *:py-1 *:last:pr-3 *:last:hover:bg-red-500"
-        >
-          <button onClick={() => appWindow.minimize()}>—</button>
-          <button onClick={() => appWindow.toggleMaximize()}>▢</button>
-          <button onClick={() => appWindow.close()}>✕</button>
+        <PagesList />
+        <div class='flex items-end justify-end h-full z-60 w-1/3 gap-2'>
+          <Settings />
+          <SystemEnd />
         </div>
       </div>
     </header>
