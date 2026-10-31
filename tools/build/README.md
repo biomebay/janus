@@ -37,6 +37,15 @@ fasberry/<channel>/latest.json
 `latest.json` follows the Tauri updater schema; `signature` stays empty until
 signing keys are configured, which is fine while updater is disabled.
 
+Dev builds are also mirrored into the public content bucket under a stable name,
+so testers keep one link per platform:
+
+```
+fasberry/dev/windows-x86_64/Fasberry-dev-x64-setup.exe
+fasberry/dev/darwin-aarch64/Fasberry-dev-arm64.dmg
+fasberry/dev/darwin-x86_64/Fasberry-dev-x64.dmg
+```
+
 Environment for publishing:
 
 | Variable | Default | Meaning |
@@ -45,6 +54,8 @@ Environment for publishing:
 | `S3_BUCKET` | `releases` | bucket name |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | - | rustfs credentials, required |
 | `PUBLIC_BASE_URL` | `<endpoint>/<bucket>` | prefix used in `latest.json` URLs |
+| `S3_STATIC_BUCKET` | `static` | public bucket used for dev mirrors |
+| `PUBLIC_STATIC_BASE` | `<endpoint>/<static bucket>` | prefix of the mirrored URLs |
 
 ## CI
 
