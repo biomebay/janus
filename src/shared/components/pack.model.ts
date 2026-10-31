@@ -10,11 +10,17 @@ export type PackMetaPayload = {
   sha256: string,
   size: number | null,
   version: string,
+  installedAt?: number | null,
 }
 
 export type PackCheckPayload =
   | { status: "current", meta: PackMetaPayload }
-  | { status: "outdated", remote: PackMetaPayload, currentVersion: string | null }
+  | {
+      status: "outdated",
+      remote: PackMetaPayload,
+      currentVersion: string | null,
+      currentInstalledAt?: number | null,
+    }
   | { status: "unknown", reason: string }
 
 export type PackProgressPayload = {

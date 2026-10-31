@@ -267,6 +267,10 @@ pub fn game_status() -> Option<u32> {
 /// Stops the client instance started by this launcher.
 #[tauri::command]
 pub fn kill_game(app: AppHandle) -> Result<(), String> {
+  // A launch may still be downloading/installing: cancel it as well, otherwise
+  // the game starts right after the player pressed "Выйти из игры".
+  CANCEL.store(true, Ordering::Relaxed);
+
   let Some(pid) = running_pid() else {
     let _ = app.emit("game-exited", 0u32);
     return Ok(());
@@ -860,6 +864,13 @@ fn launch_game(
   let mut child = command
     .spawn()
     .map_err(|e| format!("Не удалось запустить игру (нужен Java 17+ в PATH): {e}"))?;
+
+  // The player may have cancelled while the pipeline was still running.
+  if CANCEL.load(Ordering::Relaxed) {
+    let _ = child.kill();
+    let _ = child.wait();
+    return Err("Запуск отменён".into());
+  }
 
   let pid = child.id();
   if let Some(parent) = pid_file(game_dir).parent() {

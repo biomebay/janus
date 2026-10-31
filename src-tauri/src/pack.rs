@@ -25,13 +25,20 @@ pub struct PackMeta {
   #[serde(default)]
   pub size: Option<u64>,
   pub version: String,
+  /// Unix seconds when the pack was installed locally, for the UI tooltip.
+  #[serde(default)]
+  pub installed_at: Option<u64>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase", tag = "status")]
 pub enum PackCheckState {
   Current { meta: PackMeta },
-  Outdated { remote: PackMeta, current_version: Option<String> },
+  Outdated {
+    remote: PackMeta,
+    current_version: Option<String>,
+    current_installed_at: Option<u64>,
+  },
   Unknown { reason: String },
 }
 
@@ -138,6 +145,7 @@ async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(S
       sha256: entry.hash,
       size: None,
       version,
+      installed_at: None,
     },
   ))
 }
@@ -188,14 +196,16 @@ pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCh
     .filter(|meta| verify_sha256(&target, &meta.sha256));
 
   match installed {
-    Some(meta) if meta.sha256 == remote.sha256 => Ok(PackCheckState::Current { meta: remote }),
+    Some(meta) if meta.sha256 == remote.sha256 => Ok(PackCheckState::Current { meta }),
     Some(meta) => Ok(PackCheckState::Outdated {
       remote,
       current_version: Some(meta.version),
+      current_installed_at: meta.installed_at,
     }),
     None => Ok(PackCheckState::Outdated {
       remote,
       current_version: None,
+      current_installed_at: None,
     }),
   }
 }
@@ -235,9 +245,15 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
     return Err("Хэш загруженного ресурс-пака не совпал, попробуйте ещё раз".into());
   }
 
+  let mut meta = remote.clone();
+  meta.installed_at = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .ok()
+    .map(|elapsed| elapsed.as_secs());
+
   fs::write(
     meta_path(&name),
-    serde_json::to_string(&remote).map_err(|e| e.to_string())?,
+    serde_json::to_string(&meta).map_err(|e| e.to_string())?,
   )
   .map_err(|e| e.to_string())?;
 

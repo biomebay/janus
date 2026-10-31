@@ -4,7 +4,7 @@ import {
   applyProgress, cancelPlay, dwnldState, $content, $game, $playTarget, $selectedServer, $serverStatus,
   startPlay, StatusPayload, type ProgressPayload
 } from "../shared/components/main.model";
-import { PackChip } from "../shared/components/pack";
+import { $pack, $packState, packUpdatingAtom } from "../shared/components/pack.model";
 import { formatBytes, formatEta } from "../shared/lib/format";
 import { useCtx } from "@reatom/npm-solid-js";
 import { Component, createEffect, For, onCleanup, onMount, Show } from "solid-js";
@@ -63,7 +63,59 @@ const Play = () => {
           <Icon name="sprite:player-pause" class="w-6 h-6" />
         </Button>
       </Show>
+      <PackRefresh />
     </div>
+  )
+}
+
+/**
+ * Manual resource pack refresh: disabled while the installed pack matches the
+ * server, the tooltip tells when it was installed last.
+ */
+const PackRefresh = () => {
+  const ctx = useCtx()
+  const check = useAtomAccessor($packState.check)
+  const updating = useAtomAccessor(packUpdatingAtom)
+
+  const isCurrent = () => check()?.status === "current"
+
+  const installedAt = () => {
+    const state = check()
+    if (!state) return null
+    if (state.status === "current") return state.meta.installedAt ?? null
+    if (state.status === "outdated") return state.currentInstalledAt ?? null
+    return null
+  }
+
+  const title = () => {
+    const state = check()
+    if (updating()) return "Обновляем ресурс-пак…"
+    if (!state) return "Проверяем ресурс-пак…"
+
+    const since = installedAt()
+    const when = since ? ` (обновлён ${new Date(since * 1000).toLocaleString()})` : ""
+
+    if (state.status === "current") return `Ресурс-пак актуален${when}`
+    if (state.status === "outdated") {
+      return state.currentVersion
+        ? `Доступно обновление ресурс-пака${when}`
+        : "Ресурс-пак не установлен"
+    }
+    return "Статус ресурс-пака недоступен"
+  }
+
+  return (
+    <Button
+      variant="default"
+      class="aspect-square p-0"
+      disabled={isCurrent() || updating()}
+      title={title()}
+      onClick={() => $pack.update(ctx)}
+    >
+      <Show when={updating()} fallback={<p class="text-lg leading-none">↻</p>}>
+        <Icon name="sprite:loader-2" class="w-5 h-5 animate-spin duration-200" />
+      </Show>
+    </Button>
   )
 }
 
@@ -298,7 +350,6 @@ export const Main = () => {
           <LatestNews />
         </div>
         <DownloadResult />
-        <PackChip />
         <Play />
       </div>
     </div>
