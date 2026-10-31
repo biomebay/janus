@@ -82,6 +82,10 @@ export const $game = atom(null, "game").pipe(
         dwnldState.percent(ctx, 100)
       }).catch(() => {})
 
+      listen<string>("game-failed", (event) => {
+        toast.error(event.payload)
+      }).catch(() => {})
+
       listen<number>("game-exited", () => {
         $game.pid(ctx, null)
         dwnldState.msg(ctx, "Готов к запуску")

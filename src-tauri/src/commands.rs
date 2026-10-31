@@ -104,6 +104,26 @@ fn bundle_allowed(bundle: Option<&str>, server: Option<&str>) -> bool {
   }
 }
 
+/// Reads the tail of the game log and returns a user-facing reason when the JVM
+/// died on something actionable (out of memory is by far the most common).
+fn detect_launch_failure(log_path: &Path) -> Option<String> {
+  let raw = fs::read(log_path).ok()?;
+  let tail = &raw[raw.len().saturating_sub(16 * 1024)..];
+  let text = String::from_utf8_lossy(tail);
+
+  if text.contains("insufficient memory") || text.contains("paging file is too small") {
+    return Some(
+      "Игре не хватило памяти. Уменьшите RAM для игры в настройках (например, до 2048 МБ) или закройте лишние приложения.".into(),
+    );
+  }
+
+  if text.contains("Unrecognized option") {
+    return Some("Игра не запустилась: неверный аргумент JVM. Пришлите logs/game.log.".into());
+  }
+
+  None
+}
+
 fn pid_file(game_dir: &Path) -> PathBuf {
   game_dir.join("logs").join("game.pid")
 }
@@ -821,6 +841,10 @@ fn launch_game(
 
   let _ = app.emit("game-started", pid);
 
+  // Turn the most common startup failures into a readable message instead of a
+  // silent "exit status 1".
+  let log_path = game_dir.join("logs").join("game.log");
+
   // Watch the process for as long as the launcher lives: when the game stops on
   // its own (or from the tray) the UI gets an event, no polling required.
   let app_handle = app.clone();
@@ -830,6 +854,11 @@ fn launch_game(
       Ok(status) if status.success() => crate::diag::info("game exited normally"),
       Ok(status) => crate::diag::error(format!("game exited with status {status}")),
       Err(error) => crate::diag::error(format!("game wait failed: {error}")),
+    }
+
+    if let Some(reason) = detect_launch_failure(&log_path) {
+      crate::diag::error(format!("game failed: {reason}"));
+      let _ = app_handle.emit("game-failed", reason);
     }
 
     clear_pid_file(pid);
