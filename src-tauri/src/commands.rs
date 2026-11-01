@@ -1100,6 +1100,36 @@ fn valid_server_id(value: &str) -> bool {
     && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+/// Host name of the configured API base url (`https://host:port/path` -> `host`).
+fn api_host_from(base: &str) -> Option<String> {
+  let without_scheme = base.split("://").nth(1).unwrap_or(base);
+  let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+  let host = authority
+    .rsplit_once(':')
+    .map(|(host, _)| host)
+    .filter(|host| !host.is_empty())
+    .unwrap_or(authority)
+    .to_string();
+
+  (!host.is_empty()).then_some(host)
+}
+
+/// Host of the configured API base url, resolved to IPv4 for the hosts file.
+fn api_host_entry() -> Option<(String, String)> {
+  let host = api_host_from(&crate::auth::api_base())?;
+
+  use std::net::ToSocketAddrs;
+
+  let ip = (host.as_str(), 443)
+    .to_socket_addrs()
+    .ok()?
+    .find(|addr| addr.is_ipv4())?
+    .ip()
+    .to_string();
+
+  Some((host, ip))
+}
+
 fn proxy_ipv4() -> Option<String> {
   use std::net::ToSocketAddrs;
 
@@ -1130,7 +1160,26 @@ fn prepare_server_hosts(
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
   }
 
-  fs::write(&path, format!("{ip} {host}\n")).map_err(|e| e.to_string())?;
+  // `jdk.net.hosts.file` replaces the system hosts file for the whole JVM: any
+  // name missing from it fails to resolve, DNS is not consulted. So every host
+  // the game needs has to be listed, including the auth API that
+  // authlib-injector talks to at startup.
+  let mut lines = vec![format!("{ip} {host}")];
+
+  if let Some((api_host, api_ip)) = api_host_entry() {
+    if api_host != PROXY_HOST {
+      lines.push(format!("{api_ip} {api_host}"));
+      crate::diag::info(format!("auth api {api_host} -> {api_ip}"));
+    }
+  } else {
+    crate::diag::warn(format!(
+      "{} {}",
+      crate::tr!("Не удалось разрешить API авторизации", "Failed to resolve the auth API"),
+      crate::auth::api_base()
+    ));
+  }
+
+  fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
   crate::diag::info(format!("server target {host} -> {ip}"));
   Ok((path, host))
 }
@@ -1250,7 +1299,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
 #[cfg(test)]
 mod tests {
-  use super::{ticket_host, valid_ticket};
+  use super::{api_host_from, ticket_host, valid_ticket};
   use crate::auth::dash_uuid;
 
   const TICKET: &str = "cjwwsjerq6ytlkcf36td25zcpdcnyeaqmilxnab5ua25ru3gwzlq";
@@ -1265,6 +1314,19 @@ mod tests {
       ticket_host(None, TICKET),
       format!("{TICKET}.play.fasberry.fun")
     );
+  }
+
+  #[test]
+  fn api_host_is_parsed_from_the_base_url() {
+    let host = |value: &str| api_host_from(value);
+
+    assert_eq!(host("https://api.fasberry.fun").as_deref(), Some("api.fasberry.fun"));
+    assert_eq!(
+      host("https://api.fasberry.fun/yggdrasil").as_deref(),
+      Some("api.fasberry.fun")
+    );
+    assert_eq!(host("http://127.0.0.1:3000/").as_deref(), Some("127.0.0.1"));
+    assert_eq!(host("https://"), None);
   }
 
   #[test]
