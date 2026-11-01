@@ -22,7 +22,8 @@ export async function buildMacos(options: BuildOptions): Promise<Artifact[]> {
   args.push("--target", triple);
 
   console.log(`[macos] bun ${args.join(" ")}`);
-  if (!options.dryRun) await $`bun ${args}`;
+  // The Rust crate embeds this as the build date shown in the in-game HUD.
+  if (!options.dryRun) await $`bun ${args}`.env({ ...process.env, FASBERRY_BUILD_DATE: options.builtAt });
 
   const root = await bundleRoot(options.debug ? "debug" : "release", triple);
   const appDir = path.join(root, "macos");

@@ -9,34 +9,10 @@ import { formatBytes, formatEta } from "../shared/lib/format";
 import { useCtx } from "@reatom/npm-solid-js";
 import { Component, createEffect, For, onCleanup, onMount, Show } from "solid-js";
 import { $newsLatest } from "../shared/components/news.model";
-import { $appState } from "../shared/app.model";
 import { NewsListCard } from "./news";
 import { Button } from "../shared/ui/button";
 import { useAtomAccessor } from "../shared/lib/utils";
 import { m } from "../paraglide/messages";
-import { getLocale } from "../paraglide/runtime";
-
-const BuildInfo = () => {
-  const version = useAtomAccessor($appState.version)
-  const buildDate = useAtomAccessor($appState.buildDate)
-
-  const date = () => {
-    const iso = buildDate()
-    const parsed = iso ? new Date(iso) : null
-
-    return parsed && !Number.isNaN(parsed.getTime())
-      ? parsed.toLocaleDateString(getLocale(), { day: "2-digit", month: "2-digit", year: "numeric" })
-      : "—"
-  }
-
-  return (
-    <div class="flex justify-end w-full -mt-4">
-      <p class="text-[12px] text-white/40 select-none">
-        {m.main_build_info({ version: version() || "—", date: date() })}
-      </p>
-    </div>
-  )
-}
 
 const Play = () => {
   const ctx = useCtx()
@@ -378,7 +354,6 @@ export const Main = () => {
         </div>
         <DownloadResult />
         <Play />
-        <BuildInfo />
       </div>
     </div>
   )

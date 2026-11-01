@@ -9,6 +9,8 @@ export type BuildOptions = {
   arch: Arch;
   debug: boolean;
   dryRun: boolean;
+  /** ISO timestamp of this build, passed to the Rust crate as FASBERRY_BUILD_DATE. */
+  builtAt: string;
   notes?: string;
 };
 

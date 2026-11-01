@@ -15,7 +15,8 @@ export async function buildWindows(options: BuildOptions): Promise<Artifact[]> {
   if (options.debug) args.push("--debug");
 
   console.log(`[windows] bun ${args.join(" ")}`);
-  if (!options.dryRun) await $`bun ${args}`;
+  // The Rust crate embeds this as the build date shown in the in-game HUD.
+  if (!options.dryRun) await $`bun ${args}`.env({ ...process.env, FASBERRY_BUILD_DATE: options.builtAt });
 
   const bundle = await bundleRoot(options.debug ? "debug" : "release", TRIPLE);
   const artifacts: Artifact[] = [];

@@ -951,6 +951,12 @@ fn launch_game(
     .arg(format!("-Xmx{ram_mb}m"))
     .arg(format!("-Djava.library.path={}", game_dir.join("natives").display()))
     .arg("-Djava.net.preferIPv4Stack=true")
+    // Read by the client mod: it prints "Fasberry v<version> · <date>" on the HUD.
+    .arg(format!("-Dfasberry.version={}", app.package_info().version))
+    .arg(format!(
+      "-Dfasberry.build={}",
+      option_env!("FASBERRY_BUILD_DATE").unwrap_or("")
+    ))
     // Rewrites the session server (join/hasJoined) to our API.
     .arg(format!(
       "-javaagent:{}={}/yggdrasil",

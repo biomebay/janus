@@ -74,12 +74,8 @@ console.log(`Fasberry build: target=${target} channel=${channel} version=${versi
 if (!dryRun) {
   try {
     const publicEnv = (await Bun.file(".env.public").text()).trimEnd();
-    // Vite inlines these at build time, so the settings badge shows the exact
-    // build the tester is running.
-    // The UI shows the version and the moment this build was made, so a player can
-  // tell how old the installed launcher is.
-  const builtAt = new Date().toISOString();
-  const buildEnv = `${publicEnv}\nVITE_BUILD_VERSION=${version}\nVITE_BUILD_CHANNEL=${channel}\nVITE_BUILD_DATE=${builtAt}\n`;
+    // Vite inlines these at build time, so the launcher knows its own version.
+    const buildEnv = `${publicEnv}\nVITE_BUILD_VERSION=${version}\nVITE_BUILD_CHANNEL=${channel}\n`;
     await Bun.write(".env", buildEnv);
   } catch {
     console.log("[env] .env.public not found, using existing .env");
@@ -94,7 +90,8 @@ if (!dryRun) {
 
 const notes = values.notes ?? await collectNotes(version);
 
-const options = { target, channel, version, arch, debug, dryRun, notes };
+const builtAt = new Date().toISOString();
+const options = { target, channel, version, arch, debug, dryRun, notes, builtAt };
 const artifacts = target === "macos" ? await buildMacos(options) : await buildWindows(options);
 
 for (const artifact of artifacts) {
