@@ -19,23 +19,6 @@ export type PublishOptions = {
   dryRun: boolean;
 };
 
-/**
- * Stable public name for a dev build, so testers keep one link per platform
- * instead of digging into versioned keys.
- */
-function mirrorName(artifact: Artifact): string | null {
-  if (artifact.platform === "windows-x86_64") {
-    return artifact.kind === "setup" ? "Fasberry-dev-x64-setup.exe" : null;
-  }
-
-  const arch = artifact.platform === "darwin-aarch64" ? "arm64" : "x64";
-
-  if (artifact.kind === "dmg") return `Fasberry-dev-${arch}.dmg`;
-  if (artifact.kind === "app") return `Fasberry-dev-${arch}.app.tar.gz`;
-
-  return null;
-}
-
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
   if (!value) throw new Error(`missing env ${name}`);
@@ -51,13 +34,7 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
 
   const bucketName = env("S3_BUCKET", "releases");
   const endpoint = env("S3_ENDPOINT", "https://volume.fasberry.fun");
-  const publicBase = env("PUBLIC_BASE_URL", `${endpoint.replace(/\/$/, "")}/${bucketName}`);
-
-  // Dev builds are also mirrored into the public content bucket: the releases
-  // bucket stays private, but testers need a plain link.
-  const staticBucket = env("S3_STATIC_BUCKET", "static");
-  const staticBase = env("PUBLIC_STATIC_BASE", `${endpoint.replace(/\/$/, "")}/${staticBucket}`);
-  const mirrorPrefix = "fasberry/dev";
+  const publicBase = env("PUBLIC_BASE_URL", "https://api.fasberry.fun/releases");
 
   const client = new S3Client({
     endpoint,
@@ -81,26 +58,11 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
       await client.write(`${key}.sha256`, `${sha256}  ${artifact.fileName}\n`, { type: "text/plain" });
     }
 
-    uploaded.push({ key, url: `${publicBase}/${key}`, sha256, size: body.byteLength, artifact });
-  }
+    // The API exposes `/releases/<channel>/<version>/<platform>/<file>`; the
+    // bucket prefix `fasberry/` stays internal.
+    const publicUrl = `${publicBase}/${options.channel}/${options.version}/${artifact.platform}/${artifact.fileName}`;
 
-  if (options.channel === "dev" && !options.dryRun) {
-    const statics = new S3Client({
-      endpoint,
-      accessKeyId: env("S3_ACCESS_KEY"),
-      secretAccessKey: env("S3_SECRET_KEY"),
-      bucket: staticBucket,
-    });
-
-    for (const entry of uploaded) {
-      const name = mirrorName(entry.artifact);
-      if (!name) continue;
-
-      const key = `${mirrorPrefix}/${entry.artifact.platform}/${name}`;
-      const body = await fs.readFile(entry.artifact.path);
-      await statics.write(key, body, { type: "application/octet-stream" });
-      console.log(`[publish] mirrored ${staticBase}/${key}`);
-    }
+    uploaded.push({ key, url: publicUrl, sha256, size: body.byteLength, artifact });
   }
 
   if (options.dryRun) return;
@@ -135,5 +97,5 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
   };
 
   await client.write(latestKey, `${JSON.stringify(latest, null, 2)}\n`, { type: "application/json" });
-  console.log(`[publish] updated ${publicBase}/${latestKey}`);
+  console.log(`[publish] updated ${publicBase}/${options.channel}/latest.json`);
 }
