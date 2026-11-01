@@ -99,5 +99,5 @@ for (const artifact of artifacts) {
 }
 
 if (values.publish) {
-  await publish(artifacts, { channel, version, notes: values.notes, dryRun });
+  await publish(artifacts, { channel, version, notes, dryRun });
 }
