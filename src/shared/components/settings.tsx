@@ -7,7 +7,7 @@ import { Label } from "../ui/label"
 import { Separator } from "../ui/separator"
 import { Slider, SliderFill, SliderLabel, SliderThumb, SliderTrack } from "../ui/slider"
 import { Component, createSignal, For, JSX, Show, splitProps } from "solid-js"
-import { $settings, SYSTEM_EVENTS } from "./settings.model"
+import { $settings, openSettingsPage, SYSTEM_EVENTS } from "./settings.model"
 import { $content, $game, $serverStatus } from "./main.model"
 import { m } from "../../paraglide/messages"
 import { getLocale, setLocale } from "../../paraglide/runtime"
@@ -128,25 +128,23 @@ const PasswordChange = () => {
   )
 
   return (
-    <div class="flex flex-col gap-2 w-full">
-      <p class="text-white text-xl font-medium">{m.settings_password()}</p>
-      <form class="flex flex-col gap-2 w-full" onSubmit={submit}>
-        {field(current, setCurrent, m.settings_password_current())}
-        {field(next, setNext, m.settings_password_new())}
-        {field(repeat, setRepeat, m.settings_password_repeat())}
-        <Button
-          class="h-10 px-4 self-end"
-          type="submit"
-          disabled={statuses().isPending}
-        >
-          {m.settings_password_submit()}
-        </Button>
-      </form>
-    </div>
+    <form class="flex flex-col gap-3 w-full" onSubmit={submit}>
+      {field(current, setCurrent, m.settings_password_current())}
+      {field(next, setNext, m.settings_password_new())}
+      {field(repeat, setRepeat, m.settings_password_repeat())}
+      <Button
+        class="h-10 px-4 self-end"
+        type="submit"
+        disabled={statuses().isPending}
+      >
+        {m.settings_password_submit()}
+      </Button>
+    </form>
   )
 }
 
 const Account = () => {
+  const ctx = useCtx()
   const nickname = localStorage.getItem("nickname") ?? ""
   const avatar = localStorage.getItem("avatar") ?? ""
 
@@ -167,10 +165,25 @@ const Account = () => {
           <p class="text-white text-xl font-medium leading-6">{nickname || "—"}</p>
         </div>
       </div>
-      <PasswordChange />
+      <div class="flex items-center justify-between w-full">
+        <p class="text-white text-xl font-medium">{m.settings_password()}</p>
+        <Button class="h-9 px-4" onClick={() => openSettingsPage(ctx, "password")}>
+          {m.settings_password_submit()}
+        </Button>
+      </div>
     </>
   )
 }
+
+/** One nested page inside the settings drawer, with its own header. */
+const NestedPageHeader: Component<{ title: string, onBack: () => void }> = (props) => (
+  <div class="flex items-center gap-4 w-full">
+    <Button class="h-9 px-4" onClick={props.onBack}>
+      {m.nav_back()}
+    </Button>
+    <p class="text-white text-xl font-medium">{props.title}</p>
+  </div>
+)
 
 export const Settings = () => {
   const ctx = useCtx()
@@ -185,6 +198,7 @@ export const Settings = () => {
   const gamePid = useAtomAccessor($game.pid);
   const servers = useAtomAccessor($serverStatus.fetch.dataAtom);
   const bundles = useAtomAccessor($content.bundles);
+  const page = useAtomAccessor($settings.page)
 
   return (
     <Drawer side="top" open={isOpen()} onOpenChange={v => $settings.isOpen(ctx, v)}>
@@ -197,6 +211,17 @@ export const Settings = () => {
       </DrawerTrigger>
       <DrawerContent withResizer={false} class="flex h-dvh w-full overflow-y-auto pt-24 pb-10">
         <div class="m-auto flex flex-col items-center gap-8 w-[60%]">
+          <Show when={page() === "password"}>
+            <div class="flex flex-col gap-4 w-full">
+              <NestedPageHeader
+                title={m.settings_password()}
+                onBack={() => openSettingsPage(ctx, "root")}
+              />
+              <Separator />
+              <PasswordChange />
+            </div>
+          </Show>
+          <Show when={page() === "root"}>
           <Category title={m.settings_category_account()}>
             <Account />
           </Category>
@@ -353,6 +378,7 @@ export const Settings = () => {
               </div>
             </div>
           </Category>
+          </Show>
         </div>
       </DrawerContent>
     </Drawer>
