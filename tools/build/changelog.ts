@@ -11,12 +11,14 @@ export async function collectNotes(version: string): Promise<string> {
     return new TextDecoder().decode(proc.stdout);
   };
 
-  // Tagged HEAD: take the tag before it. Untagged dev build: take the nearest tag.
-  const exact = run(["describe", "--tags", "--exact-match", "HEAD"]).trim();
+  // Explicit tag: notes for that tag. Dev build: notes since the nearest tag.
+  const tagged = run(["tag", "-l", current]).trim() !== "";
+  const rev = tagged ? current : "HEAD";
+  const exact = tagged && run(["describe", "--tags", "--exact-match", rev]).trim() !== "" ? rev : "";
   const from = exact
     ? run(["describe", "--tags", "--abbrev=0", `${exact}^`]).trim()
-    : run(["describe", "--tags", "--abbrev=0", "HEAD"]).trim();
-  const range = from ? `${from}..HEAD` : "HEAD";
+    : run(["describe", "--tags", "--abbrev=0", rev]).trim();
+  const range = from ? `${from}..${rev}` : rev;
   const log = run(["log", range, "--no-merges", "--pretty=format:- %s (%h)"]);
 
   const lines = log
