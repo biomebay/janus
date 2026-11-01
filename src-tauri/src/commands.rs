@@ -12,7 +12,6 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Proxy entry point used when the player did not pick a server.
-const GAME_SERVER: &str = "play.fasberry.fun:25565";
 /// Per-server virtual host in front of the proxy: Velocity `forced-hosts` maps
 /// `<id>.play.fasberry.fun` to the backend, the launcher only teaches the game
 /// JVM to resolve it (see `prepare_server_hosts`).
@@ -22,6 +21,13 @@ const VERSION_MANIFEST_URL: &str =
   "https://piston-meta.mojang.com/v1/packages/91051d2d92c4c1329856da14d1371705af0e7f0f/1.20.4.json";
 
 const FABRIC_LOADER_VERSION: &str = "0.16.14";
+
+/// Client-side Yggdrasil agent: it points the game at our auth server and keeps
+/// the session server (the proxy) talking to us instead of Mojang.
+const AUTHLIB_VERSION: &str = "1.2.8";
+const AUTHLIB_SHA1: &str = "0e0e66d8a4f91a26f33b9c09f5cdffce4a11f0b8";
+const AUTHLIB_URL: &str =
+  "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
 
 /// Fallback when the Fabric meta endpoint is unreachable: the minimal set that
 /// makes Knot start on Java 21+ (Mixin 0.8.5 from loader 0.15.x cannot).
@@ -419,6 +425,22 @@ async fn install_fabric(app: &AppHandle, game_dir: &Path) -> Result<(), String> 
   }
 
   Ok(())
+}
+
+/// `authlib-injector` is a JVM agent, not a library: the game loads it with
+/// `-javaagent` and it rewrites the session server calls to our API.
+async fn install_authlib(app: &AppHandle, game_dir: &Path) -> Result<PathBuf, String> {
+  let relative = format!("libraries/authlib-injector-{AUTHLIB_VERSION}.jar");
+  let path = game_dir.join(&relative);
+
+  if path.exists() {
+    return Ok(path);
+  }
+
+  emit(app, crate::tr!("Подготовка авторизации…", "Preparing authentication…"), 16.0);
+  download_verified(app, AUTHLIB_URL, &path, Some(AUTHLIB_SHA1), None).await?;
+
+  Ok(path)
 }
 
 /// Old loader/mixin/asm jars stay on the classpath forever otherwise, and a
@@ -894,6 +916,9 @@ fn launch_game(
   nickname: &str,
   ram_mb: u32,
   server: Option<&str>,
+  ticket: &str,
+  authlib: &Path,
+  game: &crate::auth::GameSession,
 ) -> Result<(), String> {
   crate::diag::info("stage: launch");
   crate::common::rotate_log(&game_dir.join("logs").join("game.log"), 20 * 1024 * 1024);
@@ -925,7 +950,13 @@ fn launch_game(
     .current_dir(game_dir)
     .arg(format!("-Xmx{ram_mb}m"))
     .arg(format!("-Djava.library.path={}", game_dir.join("natives").display()))
-    .arg("-Djava.net.preferIPv4Stack=true");
+    .arg("-Djava.net.preferIPv4Stack=true")
+    // Rewrites the session server (join/hasJoined) to our API.
+    .arg(format!(
+      "-javaagent:{}={}/yggdrasil",
+      authlib.display(),
+      crate::auth::api_base()
+    ));
 
   // macOS requires the game on the first thread of the process.
   if cfg!(target_os = "macos") {
@@ -955,13 +986,10 @@ fn launch_game(
     }
   }
 
-  let target = match server {
-    Some(id) => {
-      let hosts = prepare_server_hosts(game_dir, id)?;
-      command.arg(format!("-Djdk.net.hosts.file={}", hosts.display()));
-      format!("{id}{SERVER_SUFFIX}:25565")
-    }
-    None => GAME_SERVER.to_string(),
+  let target = {
+    let (hosts, host) = prepare_server_hosts(game_dir, server, ticket)?;
+    command.arg(format!("-Djdk.net.hosts.file={}", hosts.display()));
+    format!("{host}:25565")
   };
 
   // These are game arguments and must come after the main class: passing them
@@ -978,9 +1006,9 @@ fn launch_game(
     "--assetIndex".into(),
     manifest.asset_index.id.clone(),
     "--uuid".into(),
-    "00000000-0000-0000-0000-000000000000".into(),
+    game.uuid.clone(),
     "--accessToken".into(),
-    "0".into(),
+    game.access_token.clone(),
     "--userType".into(),
     "legacy".into(),
   ];
@@ -1082,11 +1110,20 @@ fn proxy_ipv4() -> Option<String> {
     .map(|addr| addr.ip().to_string())
 }
 
-/// Writes a one-line hosts file mapping `<id>.play.fasberry.fun` to the proxy,
-/// so the game can connect to the virtual host without extra DNS records.
-fn prepare_server_hosts(game_dir: &Path, id: &str) -> Result<PathBuf, String> {
+/// Writes a hosts file mapping the ticket host to the proxy, so the game can
+/// connect to the virtual host without extra DNS records. The gate plugin reads
+/// the ticket back from the address in the handshake.
+fn prepare_server_hosts(
+  game_dir: &Path,
+  server: Option<&str>,
+  ticket: &str,
+) -> Result<(PathBuf, String), String> {
+  if !valid_ticket(ticket) {
+    return Err(crate::tr!("Пропуск на вход повреждён", "Join ticket is malformed").to_string());
+  }
+
   let ip = proxy_ipv4().ok_or_else(|| format!("{} {PROXY_HOST}", crate::tr!("Не удалось разрешить", "Failed to resolve")))?;
-  let host = format!("{id}{SERVER_SUFFIX}");
+  let host = ticket_host(server, ticket);
   let path = game_dir.join("logs").join("hosts");
 
   if let Some(parent) = path.parent() {
@@ -1095,7 +1132,23 @@ fn prepare_server_hosts(game_dir: &Path, id: &str) -> Result<PathBuf, String> {
 
   fs::write(&path, format!("{ip} {host}\n")).map_err(|e| e.to_string())?;
   crate::diag::info(format!("server target {host} -> {ip}"));
-  Ok(path)
+  Ok((path, host))
+}
+
+/// `<id>.<ticket>.play.fasberry.fun`, the shape the gate plugin parses back.
+fn ticket_host(server: Option<&str>, ticket: &str) -> String {
+  match server {
+    Some(id) => format!("{id}.{ticket}{SERVER_SUFFIX}"),
+    None => format!("{ticket}{SERVER_SUFFIX}"),
+  }
+}
+
+/// The API issues base32 (lower case, no padding); anything else is a bug.
+fn valid_ticket(value: &str) -> bool {
+  value.len() == 52
+    && value
+      .bytes()
+      .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
 }
 
 /// Game window size: the monitor work area minus window decorations, so the
@@ -1180,5 +1233,58 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
   ensure_pack_enabled(server).map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
 
-  launch_game(app, &game_dir, &client, &manifest, nickname, ram_mb, server)
+  let authlib = install_authlib(app, &game_dir).await?;
+
+  // The proxy only accepts logins that carry a ticket issued to this account,
+  // so the launch must not start without one.
+  let ticket = crate::auth::request_join_ticket(server).await?;
+
+  // The game authenticates the session against our Yggdrasil, so the proxy can
+  // verify it instead of trusting the nickname.
+  let game = crate::auth::request_game_session().await?;
+
+  launch_game(
+    app, &game_dir, &client, &manifest, nickname, ram_mb, server, &ticket, &authlib, &game,
+  )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{ticket_host, valid_ticket};
+  use crate::auth::dash_uuid;
+
+  const TICKET: &str = "cjwwsjerq6ytlkcf36td25zcpdcnyeaqmilxnab5ua25ru3gwzlq";
+
+  #[test]
+  fn host_carries_the_ticket() {
+    assert_eq!(
+      ticket_host(Some("bisquite"), TICKET),
+      format!("bisquite.{TICKET}.play.fasberry.fun")
+    );
+    assert_eq!(
+      ticket_host(None, TICKET),
+      format!("{TICKET}.play.fasberry.fun")
+    );
+  }
+
+  #[test]
+  fn yggdrasil_id_gets_dashes() {
+    assert_eq!(
+      dash_uuid("b2097671e902320db672bced03ad5e9a"),
+      "b2097671-e902-320d-b672-bced03ad5e9a"
+    );
+    // Already dashed or malformed input is returned untouched.
+    assert_eq!(dash_uuid("not-a-uuid"), "not-a-uuid");
+  }
+
+  #[test]
+  fn ticket_must_be_base32() {
+    assert!(valid_ticket(TICKET));
+    assert!(!valid_ticket(&TICKET[..51]));
+    assert!(!valid_ticket(&format!("{TICKET}a")));
+    assert!(!valid_ticket(&TICKET.to_uppercase()));
+    assert!(!valid_ticket(&TICKET.replace('c', "1")));
+    assert!(!valid_ticket(&TICKET.replace('c', "8")));
+    assert!(!valid_ticket(""));
+  }
 }

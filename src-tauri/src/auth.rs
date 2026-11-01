@@ -24,7 +24,7 @@ pub fn delete_token() -> Result<(), String> {
   }
 }
 
-fn api_base() -> String {
+pub fn api_base() -> String {
   std::env::var("FASBERRY_API_URL").unwrap_or_else(|_| "https://api.fasberry.fun".to_string())
 }
 
@@ -49,6 +49,32 @@ struct LoginPayload {
   expires_at: String,
   #[serde(default)]
   debug: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct TicketPayload {
+  ticket: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSession {
+  pub access_token: String,
+  /// Yggdrasil sends an undashed id; the game wants the canonical dashed form.
+  pub uuid: String,
+}
+
+#[derive(Deserialize)]
+struct GameAuthResponse {
+  #[serde(rename = "accessToken")]
+  access_token: String,
+  #[serde(rename = "selectedProfile")]
+  selected_profile: GameProfile,
+}
+
+#[derive(Deserialize)]
+struct GameProfile {
+  id: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -133,9 +159,102 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
   }))
 }
 
+/// One-shot join ticket for the Velocity gate. The ticket is bound to the
+/// account and the chosen backend and is consumed on login, so it only lives in
+/// memory, the hosts file and the handshake.
+pub async fn request_join_ticket(server: Option<&str>) -> Result<String, String> {
+  let Some(token) = load_token() else {
+    return Err(crate::tr!("Сначала войдите в лаунчер", "Sign in to the launcher first").to_string());
+  };
+
+  let response = http()?
+    .post(format!("{}/launcher/session/ticket", api_base()))
+    .bearer_auth(&token)
+    .json(&serde_json::json!({ "server": server }))
+    .send()
+    .await
+    .map_err(|e| format!("{}: {e}", crate::tr!("Сеть недоступна", "Network unavailable")))?;
+
+  match response.status().as_u16() {
+    401 => {
+      let _ = delete_token();
+      return Err(crate::tr!("Сессия истекла, войдите заново", "Session expired, sign in again").to_string());
+    }
+    200 => {}
+    status => {
+      return Err(format!(
+        "{}: {status}",
+        crate::tr!("Не удалось получить пропуск на вход", "Failed to get a join ticket")
+      ));
+    }
+  }
+
+  let payload = response
+    .json::<ApiEnvelope<TicketPayload>>()
+    .await
+    .map_err(|e| format!("join ticket payload: {e}"))?
+    .data;
+
+  Ok(payload.ticket)
+}
+
+pub fn dash_uuid(id: &str) -> String {
+  if id.len() != 32 {
+    return id.to_string();
+  }
+
+  format!(
+    "{}-{}-{}-{}-{}",
+    &id[0..8],
+    &id[8..12],
+    &id[12..16],
+    &id[16..20],
+    &id[20..32]
+  )
+}
+
+/// Exchanges the launcher session for a Yggdrasil game token. The token is what
+/// the client uses to join; the proxy validates it through our session server.
+pub async fn request_game_session() -> Result<GameSession, String> {
+  let Some(token) = load_token() else {
+    return Err(crate::tr!("Сначала войдите в лаунчер", "Sign in to the launcher first").to_string());
+  };
+
+  let response = http()?
+    .post(format!("{}/yggdrasil/authserver/authenticate", api_base()))
+    .bearer_auth(&token)
+    .json(&serde_json::json!({}))
+    .send()
+    .await
+    .map_err(|e| format!("{}: {e}", crate::tr!("Сеть недоступна", "Network unavailable")))?;
+
+  match response.status().as_u16() {
+    200 => {}
+    401 => {
+      let _ = delete_token();
+      return Err(crate::tr!("Сессия истекла, войдите заново", "Session expired, sign in again").to_string());
+    }
+    status => {
+      return Err(format!(
+        "{}: {status}",
+        crate::tr!("Не удалось получить игровой токен", "Failed to get a game token")
+      ));
+    }
+  }
+
+  let payload = response
+    .json::<GameAuthResponse>()
+    .await
+    .map_err(|e| format!("game token payload: {e}"))?;
+
+  Ok(GameSession {
+    access_token: payload.access_token,
+    uuid: dash_uuid(&payload.selected_profile.id),
+  })
+}
+
 #[tauri::command]
-pub async fn auth_logout() -> Result<(), String> {
-  if let Some(token) = load_token() {
+pub async fn auth_logout() -> Result<(), String> {  if let Some(token) = load_token() {
     let _ = http()?
       .post(format!("{}/auth/client/logout", api_base()))
       .bearer_auth(&token)
