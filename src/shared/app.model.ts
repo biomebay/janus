@@ -107,6 +107,7 @@ export const $app = atom(null, "app").pipe(
 
       $appState.version(ctx, String(version))
       $appState.channel(ctx, import.meta.env.VITE_BUILD_CHANNEL ?? "dev")
+      $appState.buildDate(ctx, import.meta.env.VITE_BUILD_DATE ?? "")
 
       const bgimg = await invoke<BackgroundImage | null>("settings_bgimg_get")
         .catch(() => toast.error(m.toast_background_failed()))
@@ -123,6 +124,8 @@ export const $appState = atom(null, "appState").pipe(
     // authReady: $authReady, // unused alias
     version: atom<string>("", `${name}.version`),
     channel: atom<string>("", `${name}.channel`),
+    /** ISO timestamp of the build; empty for a local `vite dev` run. */
+    buildDate: atom<string>("", `${name}.buildDate`),
     isLoading: atom((ctx) => {
       const isInited = ctx.spy($globalState.isInited);
       // Only the very first fetch may cover the UI: background refreshes (focus,

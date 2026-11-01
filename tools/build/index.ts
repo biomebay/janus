@@ -76,7 +76,10 @@ if (!dryRun) {
     const publicEnv = (await Bun.file(".env.public").text()).trimEnd();
     // Vite inlines these at build time, so the settings badge shows the exact
     // build the tester is running.
-    const buildEnv = `${publicEnv}\nVITE_BUILD_VERSION=${version}\nVITE_BUILD_CHANNEL=${channel}\n`;
+    // The UI shows the version and the moment this build was made, so a player can
+  // tell how old the installed launcher is.
+  const builtAt = new Date().toISOString();
+  const buildEnv = `${publicEnv}\nVITE_BUILD_VERSION=${version}\nVITE_BUILD_CHANNEL=${channel}\nVITE_BUILD_DATE=${builtAt}\n`;
     await Bun.write(".env", buildEnv);
   } catch {
     console.log("[env] .env.public not found, using existing .env");

@@ -37,6 +37,9 @@ export const $settings = atom(null, "settings").pipe(
 
       $settings.isOpen(ctx, false)
     }).pipe(withStatusesAtom()),
+    changePassword: reatomAsync(async (ctx, pd: { currentPass: string, newPass: string }) => {
+      await ctx.schedule(() => invoke("auth_change_password", pd))
+    }, `${name}.changePassword`).pipe(withStatusesAtom(), withErrorAtom()),
     gameDir: atom("", `${name}.gameDir`),
     javaPath: atom("", `${name}.javaPath`),
     javaFetch: reatomAsync(async (ctx) => {

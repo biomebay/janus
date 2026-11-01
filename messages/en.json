@@ -86,5 +86,22 @@
   "unit_kb": "{value} KB",
   "unit_b": "{value} B",
   "unit_per_second": "{value}/s",
-  "download_eta": "~{eta} left"
+  "download_eta": "~{eta} left",
+  "settings_category_account": "Account",
+  "settings_category_game": "Game",
+  "settings_category_appearance": "Interface",
+  "settings_category_extra": "Advanced",
+  "settings_password": "Password",
+  "settings_password_current": "Current password",
+  "settings_password_new": "New password",
+  "settings_password_repeat": "Repeat password",
+  "settings_password_submit": "Change password",
+  "settings_password_changed": "Password changed",
+  "settings_password_mismatch": "Passwords do not match",
+  "settings_password_same": "The new password must differ from the current one",
+  "settings_password_short": "The password must be 6 to 72 characters long",
+  "settings_password_wrong": "The current password is wrong",
+  "settings_password_unsafe": "The password is too weak",
+  "settings_password_failed": "Could not change the password",
+  "main_build_info": "v{version} · {date}"
 }

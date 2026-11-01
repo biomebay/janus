@@ -92,6 +92,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       auth::auth_login,
       auth::auth_validate,
+      auth::auth_change_password,
       auth::auth_logout,
       commands::play_action,
       commands::content_overview,

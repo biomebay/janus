@@ -10,6 +10,8 @@ type AuthVariant = "basic" | "qr" | "game";
 export type AuthSession = {
   nickname: string,
   expiresAt: string,
+  /** Absolute URL of the player head served by the API. */
+  avatar?: string,
   /** Server-side switch: also enables launcher debug mode. */
   debug?: boolean,
 }
@@ -23,11 +25,13 @@ const VARIANTS = [
 function persistSession(session: AuthSession) {
   localStorage.setItem("isAuthed", "true")
   localStorage.setItem("nickname", session.nickname)
+  localStorage.setItem("avatar", session.avatar ?? "")
 }
 
 export function clearSession() {
   localStorage.removeItem("isAuthed")
   localStorage.removeItem("nickname")
+  localStorage.removeItem("avatar")
 }
 
 export const $authState = atom(null, "authState").pipe(

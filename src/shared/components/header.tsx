@@ -74,6 +74,29 @@ const SystemButton: Component<typeof SYSTEM_ACTIONS[number]> = (props) => {
   )
 }
 
+const UserBadge = () => {
+  const nickname = localStorage.getItem("nickname") ?? "";
+  const avatar = localStorage.getItem("avatar") ?? "";
+
+  if (!nickname) return null;
+
+  return (
+    <div class="flex items-center gap-2 bg-white/10 rounded-xl pl-1 pr-3 py-1 pointer-events-none">
+      <Show
+        when={avatar}
+        fallback={
+          <div class="size-6 rounded-lg bg-neutral-600 flex items-center justify-center text-xs font-semibold uppercase">
+            {nickname.slice(0, 1)}
+          </div>
+        }
+      >
+        <img src={avatar} alt="" class="size-6 rounded-lg object-cover" />
+      </Show>
+      <p class="text-white text-sm font-semibold select-none leading-5">{nickname}</p>
+    </div>
+  );
+}
+
 const SystemEnd = () => {
   return (
     <div class="flex bg-white/10 rounded-xl overflow-hidden items-center justify-between *:last:bg-red-700 *:last:hover:bg-red-800">
@@ -97,6 +120,7 @@ export const AppHeader = () => {
         </div>
         <PagesList />
         <div class='flex items-end justify-end h-full z-60 w-1/3 gap-2'>
+          <UserBadge />
           <Settings />
           <SystemEnd />
         </div>
