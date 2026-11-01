@@ -39,6 +39,15 @@ export async function buildMacos(options: BuildOptions): Promise<Artifact[]> {
         ? ["darwin-aarch64", "darwin-x86_64"]
         : ["darwin-aarch64"];
 
+  // Order matters: `publish` keeps the first artifact per platform for
+  // `latest.json`, and the download link must be the dmg a human can mount.
+  // The `.app.tar.gz` is still uploaded for the (disabled) updater.
+  for (const dmg of dmgs.filter((name) => name.endsWith(".dmg"))) {
+    for (const platform of platforms) {
+      artifacts.push({ platform, path: path.join(dmgDir, dmg), fileName: dmg, kind: "dmg" });
+    }
+  }
+
   for (const app of apps.filter((name) => name.endsWith(".app"))) {
     const appPath = path.join(appDir, app);
     const archive = path.join(appDir, `${app}.tar.gz`);
@@ -46,12 +55,6 @@ export async function buildMacos(options: BuildOptions): Promise<Artifact[]> {
     if (!options.dryRun) await $`tar -czf ${archive} -C ${appDir} ${app}`.quiet();
     for (const platform of platforms) {
       artifacts.push({ platform, path: archive, fileName: `${app}.tar.gz`, kind: "app" });
-    }
-  }
-
-  for (const dmg of dmgs.filter((name) => name.endsWith(".dmg"))) {
-    for (const platform of platforms) {
-      artifacts.push({ platform, path: path.join(dmgDir, dmg), fileName: dmg, kind: "dmg" });
     }
   }
 
