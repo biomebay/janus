@@ -4,11 +4,14 @@ import { $ } from "bun";
 export async function resolveVersion(explicit?: string): Promise<string> {
   if (explicit) return explicit.replace(/^v/, "");
 
-  const tagged = await $`git describe --tags --abbrev=0`.nothrow().text();
-  if (tagged.trim()) return tagged.trim().replace(/^v/, "");
+  // Only an exact tag is a release version; commits after it get the sha.
+  const exact = (await $`git describe --tags --exact-match HEAD`.nothrow().text()).trim();
+  if (exact) return exact.replace(/^v/, "");
 
+  const tagged = (await $`git describe --tags --abbrev=0`.nothrow().text()).trim().replace(/^v/, "");
   const sha = (await $`git rev-parse --short HEAD`.nothrow().text()).trim();
   const pkg = (await Bun.file("package.json").json().catch(() => ({ version: "0.0.0" }))) as { version?: string };
 
-  return sha ? `${pkg.version ?? "0.0.0"}+${sha}` : pkg.version ?? "0.0.0";
+  const base = tagged || pkg.version || "0.0.0";
+  return sha ? `${base}+${sha}` : base;
 }

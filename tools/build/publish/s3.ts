@@ -75,12 +75,14 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
   const previous = await client.file(latestKey).json<LatestJson>().catch(() => null);
 
   const platforms = { ...(previous?.platforms ?? {}) };
+  // Only the first artifact of THIS build wins per platform (Windows setup over
+  // msi, macOS app over dmg); previous values are always replaced.
+  const seen = new Set<string>();
 
   for (const entry of uploaded) {
-    // Several artifacts share one platform (Windows setup + msi, macOS app + dmg):
-    // keep the first one, it is the installable the updater expects.
-    if (platforms[entry.artifact.platform]) continue;
+    if (seen.has(entry.artifact.platform)) continue;
 
+    seen.add(entry.artifact.platform);
     platforms[entry.artifact.platform] = {
       // Unsigned builds: Tauri's updater requires a signature, so keep it empty
       // until signing keys are configured.
