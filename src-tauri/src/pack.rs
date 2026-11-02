@@ -5,8 +5,11 @@ use std::path::PathBuf;
 use tauri::AppHandle;
 
 /// Authenticated manifest endpoint: returns the content list with presigned
-/// URLs, so the volume bucket does not have to be public.
-pub(crate) const CONTENT_MANIFEST_URL: &str = "https://api.fasberry.fun/static/manifest";
+/// URLs, so the volume bucket does not have to be public. Follows the API the
+/// build points at, otherwise a staging launcher asks prod for its manifest.
+pub(crate) fn content_manifest_url() -> String {
+  format!("{}/static/manifest", crate::auth::api_base())
+}
 
 const PACK_PREFIX: &str = "resourcepacks/";
 /// Pack used when a server ships no own pack.
@@ -91,7 +94,7 @@ fn read_meta(path: &std::path::Path) -> Option<PackMeta> {
 
 async fn fetch_manifest(app: &AppHandle) -> Result<Manifest, String> {
   crate::retry::with_retry(app, crate::tr!("Манифест контента", "Content manifest"), || Box::pin(async {
-    let response = crate::common::http_get(CONTENT_MANIFEST_URL).await?;
+    let response = crate::common::http_get(&content_manifest_url()).await?;
 
     if response.status().as_u16() == 401 {
       let _ = crate::auth::delete_token();

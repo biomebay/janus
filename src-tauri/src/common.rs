@@ -25,10 +25,16 @@ pub fn ensure_not_cancelled() -> Result<(), String> {
   }
 }
 
+include!(concat!(env!("OUT_DIR"), "/build_env.rs"));
+
 /// Public API origin. Overridden at build time for staging builds
 /// (`FASBERRY_API_BASE`), so binary artifacts keep talking to prod by default.
 pub fn api_base() -> &'static str {
-  option_env!("FASBERRY_API_BASE").unwrap_or("https://api.fasberry.fun")
+  if API_BASE_OVERRIDE.is_empty() {
+    "https://api.fasberry.fun"
+  } else {
+    API_BASE_OVERRIDE
+  }
 }
 
 /// Requests to our own API/volume must carry the launcher session token.

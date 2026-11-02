@@ -27,22 +27,49 @@ export function resolveUpdater(options: { channel: string }): UpdaterConfig | un
   };
 }
 
-/**
- * `tauri build` arguments enabling updater artifacts for this build. Without
- * these the bundle is a plain installer and `latest.json` stays unsigned.
- */
-export function updaterArgs(options: BuildOptions): string[] {
-  if (!options.updater) return [];
+/** Base CSP values, mirrored from `src-tauri/tauri.conf.json`. A merged config
+ * replaces array values as a whole, so the full list is passed explicitly. */
+const CSP_CONNECT_SRC = ["'self'", "ipc:", "http://ipc.localhost", "https://api.fasberry.fun"];
+const CSP_IMG_SRC = ["'self'", "asset:", "data:", "https://volume.fasberry.fun"];
 
-  const config = {
-    bundle: { createUpdaterArtifacts: true },
-    plugins: {
+/**
+ * `tauri build` config merged over `tauri.conf.json`:
+ * - updater artifacts + endpoint/pubkey for signed builds;
+ * - the staging API origin in the CSP, otherwise the webview blocks every
+ *   request and the UI shows nothing but network TypeErrors.
+ */
+export function buildConfig(options: BuildOptions): Record<string, unknown> {
+  const config: Record<string, unknown> = {};
+
+  if (options.updater) {
+    config.bundle = { createUpdaterArtifacts: true };
+    config.plugins = {
       updater: {
         pubkey: options.updater.pubkey,
         endpoints: [options.updater.endpoint],
       },
-    },
-  };
+    };
+  }
+
+  if (options.apiBase) {
+    config.app = {
+      security: {
+        csp: {
+          "connect-src": [...new Set([...CSP_CONNECT_SRC, options.apiBase])],
+          "img-src": [...new Set([...CSP_IMG_SRC, options.apiBase])],
+        },
+      },
+    };
+  }
+
+  return config;
+}
+
+/** `tauri build` arguments for the merged config; empty for a plain prod build. */
+export function buildArgs(options: BuildOptions): string[] {
+  const config = buildConfig(options);
+
+  if (Object.keys(config).length === 0) return [];
 
   return ["--config", JSON.stringify(config)];
 }

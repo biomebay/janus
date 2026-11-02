@@ -2,7 +2,7 @@ import { $ } from "bun";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Artifact, BuildOptions } from "../types";
-import { buildEnv, updaterArgs, updaterEnv } from "../updater";
+import { buildArgs, buildEnv, updaterEnv } from "../updater";
 import { bundleRoot } from "./bundle";
 
 const TRIPLE = "x86_64-pc-windows-msvc";
@@ -14,7 +14,7 @@ export async function buildWindows(options: BuildOptions): Promise<Artifact[]> {
 
   const args = ["tauri", "build", "--target", TRIPLE];
   if (options.debug) args.push("--debug");
-  args.push(...updaterArgs(options));
+  args.push(...buildArgs(options));
 
   console.log(`[windows] bun ${args.join(" ")}`);
   // The Rust crate embeds this as the build date shown in the in-game HUD.

@@ -2,7 +2,7 @@ import { $ } from "bun";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Artifact, BuildOptions } from "../types";
-import { buildEnv, updaterArgs, updaterEnv } from "../updater";
+import { buildArgs, buildEnv, updaterEnv } from "../updater";
 import { bundleRoot } from "./bundle";
 
 export async function buildMacos(options: BuildOptions): Promise<Artifact[]> {
@@ -21,7 +21,7 @@ export async function buildMacos(options: BuildOptions): Promise<Artifact[]> {
 
   if (options.debug) args.push("--debug");
   args.push("--target", triple);
-  args.push(...updaterArgs(options));
+  args.push(...buildArgs(options));
 
   console.log(`[macos] bun ${args.join(" ")}`);
   // The Rust crate embeds this as the build date shown in the in-game HUD.

@@ -24,8 +24,10 @@ pub fn delete_token() -> Result<(), String> {
   }
 }
 
+/// API origin: the build-time value (`--api`, staging) with an optional runtime
+/// override for debugging. `common::api_base` stays the single source of truth.
 pub fn api_base() -> String {
-  std::env::var("FASBERRY_API_URL").unwrap_or_else(|_| "https://api.fasberry.fun".to_string())
+  std::env::var("FASBERRY_API_URL").unwrap_or_else(|_| crate::common::api_base().to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -20,7 +20,7 @@ pub struct UpdateInfo {
 
 /// Update checks only make sense when the build carries an endpoint and a key.
 fn updater_enabled() -> bool {
-  option_env!("FASBERRY_UPDATER_ENABLED").is_some()
+  crate::common::UPDATER_ENABLED
 }
 
 async fn check_inner(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {

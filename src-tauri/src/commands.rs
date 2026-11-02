@@ -2,7 +2,7 @@ use crate::common::{ensure_not_cancelled, get_game_dir, read_json, verify_sha256
 use crate::mojang::{
   artifact_path, library_allowed, native_artifact, AssetIndexFile, VersionManifest,
 };
-use crate::pack::{ensure_pack_enabled, CONTENT_MANIFEST_URL};
+use crate::pack::{content_manifest_url, ensure_pack_enabled};
 use crate::retry::{download_verified, emit, with_retry};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -19,7 +19,11 @@ const SERVER_SUFFIX: &str = ".play.fasberry.fun";
 /// Proxy address the game is routed to. Staging builds point it at the LAN
 /// proxy (`FASBERRY_PROXY_HOST`), prod keeps the public name.
 fn proxy_host() -> &'static str {
-  option_env!("FASBERRY_PROXY_HOST").unwrap_or("play.fasberry.fun")
+  if crate::common::PROXY_HOST_OVERRIDE.is_empty() {
+    "play.fasberry.fun"
+  } else {
+    crate::common::PROXY_HOST_OVERRIDE
+  }
 }
 const VERSION_MANIFEST_URL: &str =
   "https://piston-meta.mojang.com/v1/packages/91051d2d92c4c1329856da14d1371705af0e7f0f/1.20.4.json";
@@ -610,7 +614,7 @@ async fn fetch_content_manifest(app: &AppHandle) -> Result<ContentManifest, Stri
 
 async fn fetch_content_manifest_live(app: &AppHandle) -> Result<ContentManifest, String> {
   with_retry(app, crate::tr!("Манифест контента", "Content manifest"), || Box::pin(async {
-    let response = crate::common::http_get(CONTENT_MANIFEST_URL).await?;
+    let response = crate::common::http_get(&content_manifest_url()).await?;
 
     if response.status().as_u16() == 401 {
       let _ = crate::auth::delete_token();
