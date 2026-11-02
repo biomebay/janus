@@ -60,10 +60,27 @@ fn show_main(app: &tauri::AppHandle) {
   }
 }
 
+/// Panics abort the process (`panic = "abort"`), and a bundle launched from
+/// Finder has nowhere to print, so keep the message on disk as well.
+fn install_panic_hook() {
+  std::panic::set_hook(Box::new(|info| {
+    let message = format!("{info}");
+
+    eprintln!("[fasberry] panic: {message}");
+
+    if let Some(base) = directories::BaseDirs::new() {
+      let dir = base.data_dir().join("fasberry");
+      let _ = std::fs::create_dir_all(&dir);
+      let _ = std::fs::write(dir.join("crash.log"), format!("{message}\n"));
+    }
+  }));
+}
+
 pub fn run() {
+  install_panic_hook();
   crate::i18n::set_locale(&crate::common::locale_setting());
 
-  tauri::Builder::default()
+  let result = tauri::Builder::default()
     // Must be the first plugin: a second launcher focuses the running window
     // instead of fighting over game.pid and content files.
     .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -116,8 +133,12 @@ pub fn run() {
       update::install_update,
       update::restart_launcher,
     ])
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    .run(tauri::generate_context!());
+
+  if let Err(error) = result {
+    eprintln!("[fasberry] failed to start: {error}");
+    std::process::exit(1);
+  }
 }
 
 fn prevent_default() -> tauri::plugin::TauriPlugin<tauri::Wry> {

@@ -89,3 +89,25 @@ pub fn spawn_startup_check(app: AppHandle) {
     }
   });
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Tauri deserializes the plugin section on startup and a missing section used
+  /// to abort the app: `pubkey` has no serde default, so `null` did not parse.
+  #[test]
+  fn the_shipped_updater_section_parses() {
+    let section = serde_json::json!({ "pubkey": "", "endpoints": [] });
+    let config: tauri_plugin_updater::Config = serde_json::from_value(section).unwrap();
+
+    assert!(config.pubkey.is_empty());
+    assert!(config.endpoints.is_empty());
+  }
+
+  #[test]
+  fn a_missing_section_does_not_parse() {
+    // Documents why `tauri.conf.json` always carries `plugins.updater`.
+    assert!(serde_json::from_value::<tauri_plugin_updater::Config>(serde_json::Value::Null).is_err());
+  }
+}
