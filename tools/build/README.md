@@ -86,6 +86,11 @@ repo:
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | CI secret | password of the private key |
 | `PUBLIC_API_BASE` | var | origin of the release API (default `https://api.fasberry.fun`) |
 
+Staging builds (`--api http://192.168.x.x:4204`) need the macOS local network
+permission: the first launch shows a prompt (see `src-tauri/Info.plist`), and a
+denied request can be re-enabled in System Settings -> Privacy & Security ->
+Local Network.
+
 `bun tools/build` enables `createUpdaterArtifacts` and injects the endpoint
 (`<api>/releases/<channel>/latest.json`) via `tauri --config`, then passes the
 signatures into `latest.json`. `--publish --channel prod` refuses to run without
