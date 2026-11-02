@@ -109,5 +109,6 @@
   "update_installing": "Downloading the update…",
   "update_installed": "Update {version} installed",
   "update_restart": "Restart",
-  "update_failed": "Update failed: {error}"
+  "update_failed": "Update failed: {error}",
+  "api_unreachable": "API unavailable: {error}"
 }

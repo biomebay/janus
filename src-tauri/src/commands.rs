@@ -11,6 +11,13 @@ use std::process::Stdio;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager};
 
+/// API origin baked into this build; the UI uses it when the bundle was built
+/// without `VITE_API_URL` (or to report where its requests actually go).
+#[tauri::command]
+pub fn api_base() -> &'static str {
+  crate::common::api_base()
+}
+
 /// Proxy entry point used when the player did not pick a server.
 /// Per-server virtual host in front of the proxy: Velocity `forced-hosts` maps
 /// `<id>.play.fasberry.fun` to the backend, the launcher only teaches the game

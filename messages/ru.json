@@ -109,5 +109,6 @@
   "update_installing": "Скачиваем обновление…",
   "update_installed": "Обновление {version} установлено",
   "update_restart": "Перезапустить",
-  "update_failed": "Не удалось обновить: {error}"
+  "update_failed": "Не удалось обновить: {error}",
+  "api_unreachable": "Нет связи с API: {error}"
 }
