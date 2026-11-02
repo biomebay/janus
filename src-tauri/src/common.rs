@@ -25,8 +25,10 @@ pub fn ensure_not_cancelled() -> Result<(), String> {
   }
 }
 
+/// Public API origin. Overridden at build time for staging builds
+/// (`FASBERRY_API_BASE`), so binary artifacts keep talking to prod by default.
 pub fn api_base() -> &'static str {
-  "https://api.fasberry.fun"
+  option_env!("FASBERRY_API_BASE").unwrap_or("https://api.fasberry.fun")
 }
 
 /// Requests to our own API/volume must carry the launcher session token.

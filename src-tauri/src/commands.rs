@@ -16,7 +16,11 @@ use tauri::{AppHandle, Emitter, Manager};
 /// `<id>.play.fasberry.fun` to the backend, the launcher only teaches the game
 /// JVM to resolve it (see `prepare_server_hosts`).
 const SERVER_SUFFIX: &str = ".play.fasberry.fun";
-const PROXY_HOST: &str = "play.fasberry.fun";
+/// Proxy address the game is routed to. Staging builds point it at the LAN
+/// proxy (`FASBERRY_PROXY_HOST`), prod keeps the public name.
+fn proxy_host() -> &'static str {
+  option_env!("FASBERRY_PROXY_HOST").unwrap_or("play.fasberry.fun")
+}
 const VERSION_MANIFEST_URL: &str =
   "https://piston-meta.mojang.com/v1/packages/91051d2d92c4c1329856da14d1371705af0e7f0f/1.20.4.json";
 
@@ -1139,7 +1143,7 @@ fn api_host_entry() -> Option<(String, String)> {
 fn proxy_ipv4() -> Option<String> {
   use std::net::ToSocketAddrs;
 
-  (PROXY_HOST, 25565)
+  (proxy_host(), 25565)
     .to_socket_addrs()
     .ok()?
     .find(|addr| addr.is_ipv4())
@@ -1158,7 +1162,9 @@ fn prepare_server_hosts(
     return Err(crate::tr!("Пропуск на вход повреждён", "Join ticket is malformed").to_string());
   }
 
-  let ip = proxy_ipv4().ok_or_else(|| format!("{} {PROXY_HOST}", crate::tr!("Не удалось разрешить", "Failed to resolve")))?;
+  let ip = proxy_ipv4().ok_or_else(|| {
+    format!("{} {}", crate::tr!("Не удалось разрешить", "Failed to resolve"), proxy_host())
+  })?;
   let host = ticket_host(server, ticket);
   let path = game_dir.join("logs").join("hosts");
 
@@ -1173,7 +1179,7 @@ fn prepare_server_hosts(
   let mut lines = vec![format!("{ip} {host}")];
 
   if let Some((api_host, api_ip)) = api_host_entry() {
-    if api_host != PROXY_HOST {
+    if api_host != proxy_host() {
       lines.push(format!("{api_ip} {api_host}"));
       crate::diag::info(format!("auth api {api_host} -> {api_ip}"));
     }

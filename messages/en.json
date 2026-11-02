@@ -103,5 +103,11 @@
   "settings_password_wrong": "The current password is wrong",
   "settings_password_unsafe": "The password is too weak",
   "settings_password_failed": "Could not change the password",
-  "main_build_info": "v{version} · {date}"
+  "main_build_info": "v{version} · {date}",
+  "update_available": "Update available: {version}",
+  "update_now": "Update",
+  "update_installing": "Downloading the update…",
+  "update_installed": "Update {version} installed",
+  "update_restart": "Restart",
+  "update_failed": "Update failed: {error}"
 }

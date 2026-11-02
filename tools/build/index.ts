@@ -6,6 +6,7 @@ import type { Arch, Channel, Target } from "./types";
 import { publish } from "./publish/s3";
 import { buildMacos } from "./targets/macos";
 import { buildWindows } from "./targets/windows";
+import { resolveUpdater } from "./updater";
 
 const { values } = parseArgs({
   args: Bun.argv.slice(2),
@@ -15,6 +16,8 @@ const { values } = parseArgs({
     arch: { type: "string", default: "arm64" },
     version: { type: "string" },
     notes: { type: "string" },
+    api: { type: "string" },
+    "proxy-host": { type: "string" },
     publish: { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
     debug: { type: "boolean", default: false },
@@ -31,6 +34,8 @@ function usage() {
   --arch arm64|x64|universal    macOS architecture (default: arm64)
   --version X.Y.Z               override the version (default: git tag)
   --notes "text"                release notes (default: generated from git)
+  --api <url>                   API origin baked into the build (staging)
+  --proxy-host <host>           proxy the game connects to (staging)
   --notes "text"                release notes for latest.json
   --publish                     upload artifacts to the releases bucket
   --dry-run                     print the plan without building or uploading
@@ -75,7 +80,12 @@ if (!dryRun) {
   try {
     const publicEnv = (await Bun.file(".env.public").text()).trimEnd();
     // Vite inlines these at build time, so the launcher knows its own version.
-    const buildEnv = `${publicEnv}\nVITE_BUILD_VERSION=${version}\nVITE_BUILD_CHANNEL=${channel}\n`;
+    const apiUrl = values.api ? `VITE_API_URL=${values.api}` : null;
+    const publicLines = publicEnv
+      .split("\n")
+      .filter((line) => !(apiUrl && line.startsWith("VITE_API_URL=")));
+    const buildEnv = [...publicLines, ...(apiUrl ? [apiUrl] : [])].join("\n") +
+      `\nVITE_BUILD_VERSION=${version}\nVITE_BUILD_CHANNEL=${channel}\n`;
     await Bun.write(".env", buildEnv);
   } catch {
     console.log("[env] .env.public not found, using existing .env");
@@ -91,7 +101,38 @@ if (!dryRun) {
 const notes = values.notes ?? await collectNotes(version);
 
 const builtAt = new Date().toISOString();
-const options = { target, channel, version, arch, debug, dryRun, notes, builtAt };
+const updater = resolveUpdater({ channel });
+
+const allowUnsigned = process.env.ALLOW_UNSIGNED_RELEASE === "true";
+
+if (values.publish && !updater) {
+  if (channel === "prod" && !allowUnsigned) {
+    throw new Error(
+      "refusing to publish an unsigned prod release: set TAURI_UPDATER_PUBKEY and the signing key, " +
+        "or ALLOW_UNSIGNED_RELEASE=true to override",
+    );
+  }
+
+  console.log("[updater] TAURI_UPDATER_PUBKEY is not set: artifacts stay unsigned and the in-app updater is disabled");
+}
+
+if (values.api && !values["proxy-host"]) {
+  console.log("[staging] --api is set without --proxy-host: the game keeps connecting to play.fasberry.fun");
+}
+
+const options = {
+  target,
+  channel,
+  version,
+  arch,
+  debug,
+  dryRun,
+  notes,
+  builtAt,
+  updater,
+  apiBase: values.api,
+  proxyHost: values["proxy-host"],
+};
 const artifacts = target === "macos" ? await buildMacos(options) : await buildWindows(options);
 
 for (const artifact of artifacts) {
@@ -99,5 +140,11 @@ for (const artifact of artifacts) {
 }
 
 if (values.publish) {
-  await publish(artifacts, { channel, version, notes, dryRun });
+  await publish(artifacts, {
+    channel,
+    version,
+    notes,
+    dryRun,
+    requireSignature: Boolean(updater),
+  });
 }

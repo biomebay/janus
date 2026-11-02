@@ -7,6 +7,7 @@ mod mojang;
 mod pack;
 mod retry;
 mod settings;
+mod update;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -69,6 +70,7 @@ pub fn run() {
       show_main(app);
     }))
     .plugin(tauri_plugin_shell::init())
+    .plugin(tauri_plugin_updater::Builder::new().build())
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -78,6 +80,7 @@ pub fn run() {
         )?;
       }
       build_tray(app.handle())?;
+      update::spawn_startup_check(app.handle().clone());
       Ok(())
     })
     .on_window_event(|window, event| {
@@ -109,6 +112,9 @@ pub fn run() {
       settings::settings_java_get,
       settings::settings_java_set,
       settings::settings_locale_set,
+      update::check_update,
+      update::install_update,
+      update::restart_launcher,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

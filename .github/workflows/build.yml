@@ -65,6 +65,10 @@ jobs:
           S3_BUCKET: ${{ vars.S3_BUCKET || 'releases' }}
           S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
           S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          PUBLIC_API_BASE: ${{ vars.PUBLIC_API_BASE || 'https://api.fasberry.fun' }}
         run: bun tools/build --target macos --channel "${{ github.event.inputs.channel || 'prod' }}" --arch "${{ github.event.inputs.arch || 'arm64' }}" --publish
 
   windows:
@@ -102,7 +106,38 @@ jobs:
           S3_BUCKET: ${{ vars.S3_BUCKET || 'releases' }}
           S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
           S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          PUBLIC_API_BASE: ${{ vars.PUBLIC_API_BASE || 'https://api.fasberry.fun' }}
         run: bun tools/build --target windows --channel "${{ github.event.inputs.channel || 'prod' }}" --publish
+
+  assemble:
+    # Two platform jobs write the channel file in parallel; rebuild it from the
+    # per-platform manifests so neither entry can be lost to a race.
+    runs-on: ubuntu-latest
+    needs: [macos, windows]
+    if: ${{ always() && (needs.macos.result == 'success' || needs.windows.result == 'success') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - name: Rebuild latest.json
+        env:
+          S3_ENDPOINT: ${{ vars.S3_ENDPOINT || 'https://volume.fasberry.fun' }}
+          S3_BUCKET: ${{ vars.S3_BUCKET || 'releases' }}
+          S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
+          S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+          REQUIRE_SIGNATURE: ${{ vars.TAURI_UPDATER_PUBKEY != '' }}
+        run: |
+          version=$(bun -e "import { resolveVersion } from './tools/build/version.ts'; console.log(await resolveVersion())")
+          bun tools/release.ts assemble \
+            --channel "${{ github.event.inputs.channel || 'prod' }}" \
+            --version "$version"
 
   release:
     runs-on: ubuntu-latest

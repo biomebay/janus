@@ -38,6 +38,7 @@ mod `../mods`, proxy plugins `../plugins`. Launcher work is tracked in Linear
 - `src-tauri/src/` - `commands.rs` (launch, content, process), `auth.rs` (login,
   session, join ticket, game token), `pack.rs` (modpack sync), `mojang.rs`
   (versions, libraries, arguments), `settings.rs` (paths, java, locale),
+  `update.rs` (self-update via `tauri-plugin-updater`),
   `common.rs` (paths, http, hashing, downloads), `diag.rs` (logs), `i18n.rs`.
 - `tools/build/` - build and publish toolkit; read `tools/build/AGENT.md` before
   touching it.

@@ -12,6 +12,11 @@ export type BuildOptions = {
   /** ISO timestamp of this build, passed to the Rust crate as FASBERRY_BUILD_DATE. */
   builtAt: string;
   notes?: string;
+  /** Set when the build is signed for the in-app updater (see build/updater.ts). */
+  updater?: { pubkey: string; endpoint: string };
+  /** Overrides for staging builds: API origin and the proxy the game connects to. */
+  apiBase?: string;
+  proxyHost?: string;
 };
 
 export type Artifact = {
@@ -19,4 +24,6 @@ export type Artifact = {
   path: string;
   fileName: string;
   kind: "app" | "dmg" | "setup" | "msi";
+  /** Tauri minisign signature; present for the artifact the updater downloads. */
+  signature?: string;
 };

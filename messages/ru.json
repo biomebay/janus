@@ -103,5 +103,11 @@
   "settings_password_wrong": "Текущий пароль неверный",
   "settings_password_unsafe": "Пароль слишком простой",
   "settings_password_failed": "Не удалось сменить пароль",
-  "main_build_info": "v{version} · {date}"
+  "main_build_info": "v{version} · {date}",
+  "update_available": "Доступно обновление {version}",
+  "update_now": "Обновить",
+  "update_installing": "Скачиваем обновление…",
+  "update_installed": "Обновление {version} установлено",
+  "update_restart": "Перезапустить",
+  "update_failed": "Не удалось обновить: {error}"
 }

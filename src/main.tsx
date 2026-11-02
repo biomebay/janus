@@ -12,6 +12,7 @@ import { LoaderSpin } from './shared/ui/loader';
 import { Toaster } from './shared/ui/sonner';
 import { invoke } from '@tauri-apps/api/core';
 import { getLocale } from './paraglide/runtime';
+import { initUpdater } from './shared/components/update.model';
 
 const ReatomWrapper: ParentComponent<{ ctx: Ctx }> = (props) => 
   <reatomContext.Provider value={props.ctx}>{props.children}</reatomContext.Provider>
@@ -53,8 +54,11 @@ async function start() {
   }
 
   $app.init(ctx);
-  
+
   render(() => <Entrypoint ctx={ctx} />, document.getElementById('root')!)
   $globalState.isInited(ctx, true);
+
+  // Fire-and-forget, after the toaster is mounted: a newer build shows a toast.
+  void initUpdater();
 }
 start().catch((e) => console.error("Failed to start app:", e))

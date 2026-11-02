@@ -2,6 +2,7 @@ import { $ } from "bun";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Artifact, BuildOptions } from "../types";
+import { buildEnv, updaterArgs, updaterEnv } from "../updater";
 import { bundleRoot } from "./bundle";
 
 const TRIPLE = "x86_64-pc-windows-msvc";
@@ -13,10 +14,18 @@ export async function buildWindows(options: BuildOptions): Promise<Artifact[]> {
 
   const args = ["tauri", "build", "--target", TRIPLE];
   if (options.debug) args.push("--debug");
+  args.push(...updaterArgs(options));
 
   console.log(`[windows] bun ${args.join(" ")}`);
   // The Rust crate embeds this as the build date shown in the in-game HUD.
-  if (!options.dryRun) await $`bun ${args}`.env({ ...process.env, FASBERRY_BUILD_DATE: options.builtAt });
+  if (!options.dryRun) {
+    await $`bun ${args}`.env({
+      ...process.env,
+      ...updaterEnv(options),
+      ...buildEnv(options),
+      FASBERRY_BUILD_DATE: options.builtAt,
+    });
+  }
 
   const bundle = await bundleRoot(options.debug ? "debug" : "release", TRIPLE);
   const artifacts: Artifact[] = [];
@@ -29,11 +38,16 @@ export async function buildWindows(options: BuildOptions): Promise<Artifact[]> {
     const files = await fs.readdir(target).catch(() => [] as string[]);
 
     for (const file of files.filter((name) => pattern.test(name))) {
+      // Tauri signs the NSIS installer for the updater (`<setup>.exe.sig`); the
+      // msi has no signature and stays a manual download only.
+      const signature = await fs.readFile(path.join(target, `${file}.sig`), "utf8").catch(() => undefined);
+
       artifacts.push({
         platform: "windows-x86_64",
         path: path.join(target, file),
         fileName: file,
         kind,
+        signature: signature?.trim(),
       });
     }
   }

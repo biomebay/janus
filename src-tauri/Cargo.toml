@@ -38,6 +38,7 @@ tauri-plugin-shell = "2"
 specta = "1.0.5"
 sysinfo = "0.36.1"
 tauri-plugin-single-instance = "2.4.5"
+tauri-plugin-updater = "2"
 
 # This feature is used for production builds; the Tauri CLI enables it automatically
 # for `tauri build` and must be passed manually to plain `cargo build`.
