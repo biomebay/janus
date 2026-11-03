@@ -110,5 +110,6 @@
   "update_installed": "Обновление {version} установлено",
   "update_restart": "Перезапустить",
   "update_failed": "Не удалось обновить: {error}",
-  "api_unreachable": "Нет связи с API: {error}"
+  "api_unreachable": "Нет связи с API: {error}",
+  "toast_download_stopping": "Останавливаем…"
 }

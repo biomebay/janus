@@ -13,15 +13,37 @@ pub const FOLDER_NAME: &str = ".fasberry";
 
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
 
+/// Sentinel error the UI recognizes as "the player pressed stop". It carries no
+/// message on purpose: a cancel is not a failure, so it must not be shown as an
+/// error toast or get the "see the log" suffix.
+pub const CANCELLED: &str = "__fasberry_cancelled__";
+
 pub fn is_cancelled() -> bool {
   CANCEL.load(Ordering::Relaxed)
 }
 
+pub fn request_cancel() {
+  CANCEL.store(true, Ordering::Relaxed);
+}
+
+pub fn cancelled_error() -> String {
+  CANCELLED.to_string()
+}
+
 pub fn ensure_not_cancelled() -> Result<(), String> {
   if is_cancelled() {
-    Err(crate::tr!("Загрузка отменена", "Download cancelled").into())
+    Err(cancelled_error())
   } else {
     Ok(())
+  }
+}
+
+/// Resolves once the player pressed stop. Polls instead of using a wakeup so a
+/// stalled socket, a slow extraction or a retry backoff cannot keep the
+/// pipeline alive after the cancel; the worst-case latency is this interval.
+pub async fn cancel_signal() {
+  while !is_cancelled() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
   }
 }
 
@@ -441,7 +463,11 @@ pub async fn download_file(
 async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<'_>>) -> Result<(), String> {
   ensure_not_cancelled()?;
 
-  let response = http_get(url).await?;
+  // The request itself can hang on a dead CDN, so it races the cancel too.
+  let response = tokio::select! {
+    response = http_get(url) => response?,
+    _ = cancel_signal() => return Err(cancelled_error()),
+  };
 
   if !response.status().is_success() {
     let status = response.status();
@@ -457,7 +483,14 @@ async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<
   let mut file = fs::File::create(path).map_err(|e| e.to_string())?;
   let mut received: u64 = 0;
   let mut chunks = response.bytes_stream();
-  while let Some(item) = chunks.next().await {
+  loop {
+    let next = tokio::select! {
+      next = chunks.next() => next,
+      _ = cancel_signal() => return Err(cancelled_error()),
+    };
+    let Some(item) = next else {
+      break;
+    };
     ensure_not_cancelled()?;
     let chunk = item.map_err(|e| e.to_string())?;
     file.write_all(&chunk).map_err(|e| e.to_string())?;

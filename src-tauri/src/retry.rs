@@ -30,7 +30,7 @@ fn backoff(attempt: u32) -> Duration {
 pub async fn with_retry<'a, T, E, F>(app: &AppHandle, label: &str, mut f: F) -> Result<T, E>
 where
   F: FnMut() -> std::pin::Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>,
-  E: std::fmt::Display,
+  E: std::fmt::Display + From<String>,
 {
   let mut last = None;
 
@@ -41,7 +41,12 @@ where
         last = Some(error);
         if attempt < ATTEMPTS {
           emit(app, format!("{label}: {} {attempt}/{ATTEMPTS}", crate::tr!("повтор", "retry")), 0.0);
-          tokio::time::sleep(backoff(attempt)).await;
+          // A backoff is a pause: the player pressing stop during it must not
+          // wait for the remaining attempts.
+          tokio::select! {
+            _ = tokio::time::sleep(backoff(attempt)) => {}
+            _ = crate::common::cancel_signal() => return Err(E::from(crate::common::cancelled_error())),
+          }
         }
       }
     }

@@ -110,5 +110,6 @@
   "update_installed": "Update {version} installed",
   "update_restart": "Restart",
   "update_failed": "Update failed: {error}",
-  "api_unreachable": "API unavailable: {error}"
+  "api_unreachable": "API unavailable: {error}",
+  "toast_download_stopping": "Stopping…"
 }

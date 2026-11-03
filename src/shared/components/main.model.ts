@@ -8,6 +8,11 @@ import { client } from "../lib/client"
 import { toast } from "solid-sonner"
 import { $settings } from "./settings.model"
 
+/** Rust returns this marker when the player stopped the launch themselves. */
+export const CANCEL_MARKER = "__fasberry_cancelled__"
+
+export const isCancelled = (error: unknown) => String(error).includes(CANCEL_MARKER)
+
 export type ProgressPayload = {
   message: string,
   percentage: number,
@@ -41,6 +46,9 @@ export const $dwnld = atom(null, "dwnld").pipe(
     received: atom<number | null>(null, `${name}.received`),
     total: atom<number | null>(null, `${name}.total`),
     bytesPerSecond: atom<number | null>(null, `${name}.bytesPerSecond`),
+    // Set the moment the stop button is pressed, before the backend finishes
+    // closing sockets and deleting partial files.
+    cancelling: atom(false, `${name}.cancelling`),
   }))
 )
 
@@ -109,7 +117,19 @@ export const $game = atom(null, "game").pipe(
   }))
 )
 
-export const cancelPlay = reatomAsync(async () => {
+export const cancelPlay = reatomAsync(async (ctx) => {
+  // Freeze the progress right away: the backend may still be finishing the
+  // current chunk or cleaning up, and a frozen bar reads as "stopped", while an
+  // advancing one reads as "the button did nothing".
+  batch(ctx, () => {
+    $dwnld.cancelling(ctx, true)
+    $dwnld.msg(ctx, m.toast_download_stopping())
+    $dwnld.percent(ctx, 0)
+    $dwnld.received(ctx, null)
+    $dwnld.total(ctx, null)
+    $dwnld.bytesPerSecond(ctx, null)
+  })
+
   await invoke("cancel_play")
 }, "cancelPlay").pipe(
   withStatusesAtom(),
@@ -119,6 +139,7 @@ startPlay.onFulfill.onCall((ctx) => {
   $game.refresh(ctx)
   $content.check(ctx)
   batch(ctx, () => {
+    $dwnld.cancelling(ctx, false)
     $dwnld.msg(ctx, m.toast_download_started())
     $dwnld.percent(ctx, 100)
     $dwnld.received(ctx, null)
@@ -127,6 +148,7 @@ startPlay.onFulfill.onCall((ctx) => {
 
 startPlay.onReject.onCall((ctx, e) => {
   batch(ctx, () => {
+    $dwnld.cancelling(ctx, false)
     $dwnld.msg(ctx, m.toast_download_cancelled())
     $dwnld.percent(ctx, 0)
     $dwnld.received(ctx, null)
@@ -134,7 +156,8 @@ startPlay.onReject.onCall((ctx, e) => {
     $dwnld.bytesPerSecond(ctx, null)
   })
 
-  toast.error(String(e))
+  // A cancel is not a failure: no error toast and no "see the log" hint.
+  if (!isCancelled(e)) toast.error(String(e))
 })
 
 export const $serverStatus = atom(null, "serverStatus").pipe(

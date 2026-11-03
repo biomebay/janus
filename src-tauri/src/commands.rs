@@ -300,7 +300,7 @@ pub fn game_status() -> Option<u32> {
 pub fn kill_game(app: AppHandle) -> Result<(), String> {
   // A launch may still be downloading/installing: cancel it as well, otherwise
   // the game starts right after the player pressed "Выйти из игры".
-  CANCEL.store(true, Ordering::Relaxed);
+  crate::common::request_cancel();
 
   let Some(pid) = running_pid() else {
     let _ = app.emit("game-exited", 0u32);
@@ -352,7 +352,7 @@ fn ensure_single_instance(game_dir: &Path) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn cancel_play() -> Result<(), String> {
-  CANCEL.store(true, Ordering::Relaxed);
+  crate::common::request_cancel();
   Ok(())
 }
 
@@ -1347,6 +1347,12 @@ pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, 
 
   match run_play(&app, &nickname, ram_mb, server.as_deref()).await {
     Ok(()) => Ok(()),
+    Err(_) if crate::common::is_cancelled() => {
+      // Stopping is a user action, not a failure: no error line in the log and
+      // no "see the log" suffix, the UI shows a neutral notice instead.
+      crate::diag::info("play_action cancelled by the player");
+      Err(crate::common::cancelled_error())
+    }
     Err(error) => {
       crate::diag::error(&format!("play_action failed: {error}"));
       Err(format!("{error}\n{}: {}", crate::tr!("Лог", "Log"), crate::diag::path_display()))

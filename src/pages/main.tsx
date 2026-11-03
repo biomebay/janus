@@ -17,6 +17,7 @@ import { m } from "../paraglide/messages";
 const Play = () => {
   const ctx = useCtx()
   const isDownloading = useAtomAccessor($dwnld.isActive)
+  const cancelling = useAtomAccessor($dwnld.cancelling)
   const gamePid = useAtomAccessor($game.pid)
   const target = useAtomAccessor($playTarget)
 
@@ -59,7 +60,7 @@ const Play = () => {
           </p>
         </Button>
       </Show>
-      <Show when={isDownloading()}>
+      <Show when={isDownloading() && !cancelling()}>
         <Button variant="destructive" class="aspect-square p-0" onClick={() => cancelPlay(ctx)}>
           <Icon name="sprite:player-pause" class="w-6 h-6" />
         </Button>
