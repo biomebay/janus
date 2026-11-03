@@ -125,7 +125,10 @@ async function list(channel: Channel): Promise<void> {
   const versions = (result?.contents ?? [])
     .map((file) => file.key ?? "")
     .filter((key) => key.startsWith(prefix) && key.endsWith("/latest.json"))
-    .map((key) => key.slice(prefix.length).replace("/latest.json", ""))
+    // Only the per-version snapshot (`<version>/latest.json`); platform
+    // manifests live one level deeper and are not releases of their own.
+    .map((key) => key.slice(prefix.length, -"/latest.json".length))
+    .filter((version) => version.length > 0 && !version.includes("/"))
     .sort();
 
   if (versions.length === 0) {
