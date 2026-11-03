@@ -1009,7 +1009,14 @@ fn launch_game(
 
   let target = {
     let (hosts, host) = prepare_server_hosts(game_dir, server, ticket)?;
-    command.arg(format!("-Djdk.net.hosts.file={}", hosts.display()));
+
+    // A wildcard record (`*.play.example`) makes the ticket host resolve on its
+    // own; only then is the JVM hosts file omitted, which restores normal DNS
+    // for skins and mods.
+    if let Some(path) = hosts {
+      command.arg(format!("-Djdk.net.hosts.file={}", path.display()));
+    }
+
     format!("{host}:25565")
   };
 
@@ -1176,15 +1183,24 @@ fn prepare_server_hosts(
   game_dir: &Path,
   server: Option<&str>,
   ticket: &str,
-) -> Result<(PathBuf, String), String> {
+) -> Result<(Option<PathBuf>, String), String> {
   if !valid_ticket(ticket) {
     return Err(crate::tr!("Пропуск на вход повреждён", "Join ticket is malformed").to_string());
+  }
+
+  let host = ticket_host(server, ticket);
+
+  // Wildcard DNS for the ticket hosts means the game can resolve them itself;
+  // replacing the hosts file would only break every other name.
+  if resolve_ipv4(&host, 25565).is_some() {
+    crate::diag::info(format!("server target {host} resolves, no hosts file"));
+
+    return Ok((None, host));
   }
 
   let ip = proxy_ipv4().ok_or_else(|| {
     format!("{} {}", crate::tr!("Не удалось разрешить", "Failed to resolve"), proxy_host())
   })?;
-  let host = ticket_host(server, ticket);
   let path = game_dir.join("logs").join("hosts");
 
   if let Some(parent) = path.parent() {
@@ -1222,7 +1238,7 @@ fn prepare_server_hosts(
 
   fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
   crate::diag::info(format!("server target {host} -> {ip}"));
-  Ok((path, host))
+  Ok((Some(path), host))
 }
 
 /// `<id>.<ticket>.play.fasberry.fun`, the shape the gate plugin parses back.
