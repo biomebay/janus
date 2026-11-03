@@ -39,7 +39,10 @@ const CSP_IMG_SRC = ["'self'", "asset:", "data:", "https://volume.fasberry.fun"]
  *   request and the UI shows nothing but network TypeErrors.
  */
 export function buildConfig(options: BuildOptions): Record<string, unknown> {
-  const config: Record<string, unknown> = {};
+  // The version comes from the git tag, so the bundle must be told about it:
+  // tauri.conf.json keeps the checked-in default and the updater compares the
+  // *bundle* version, not the file name.
+  const config: Record<string, unknown> = { version: options.version };
 
   if (options.updater) {
     config.bundle = { createUpdaterArtifacts: true };
@@ -67,11 +70,7 @@ export function buildConfig(options: BuildOptions): Record<string, unknown> {
 
 /** `tauri build` arguments for the merged config; empty for a plain prod build. */
 export function buildArgs(options: BuildOptions): string[] {
-  const config = buildConfig(options);
-
-  if (Object.keys(config).length === 0) return [];
-
-  return ["--config", JSON.stringify(config)];
+  return ["--config", JSON.stringify(buildConfig(options))];
 }
 
 /**
