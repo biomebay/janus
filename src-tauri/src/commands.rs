@@ -1135,21 +1135,29 @@ fn api_host_from(base: &str) -> Option<String> {
   (!host.is_empty()).then_some(host)
 }
 
+/// IPv4 of `host:port`, or `None` when it does not resolve.
+fn resolve_ipv4(host: &str, port: u16) -> Option<String> {
+  use std::net::ToSocketAddrs;
+
+  (host, port)
+    .to_socket_addrs()
+    .ok()?
+    .find(|addr| addr.is_ipv4())
+    .map(|addr| addr.ip().to_string())
+}
+
 /// Host of the configured API base url, resolved to IPv4 for the hosts file.
 fn api_host_entry() -> Option<(String, String)> {
   let host = api_host_from(&crate::auth::api_base())?;
-
-  use std::net::ToSocketAddrs;
-
-  let ip = (host.as_str(), 443)
-    .to_socket_addrs()
-    .ok()?
-    .find(|addr| addr.is_ipv4())?
-    .ip()
-    .to_string();
+  let ip = resolve_ipv4(&host, 443)?;
 
   Some((host, ip))
 }
+
+/// Hosts the game needs besides the ticket and API hosts. `jdk.net.hosts.file`
+/// replaces DNS for the whole JVM, so a texture CDN the skins still point at
+/// must be listed or every skin download fails with UnknownHostException.
+const GAME_HOSTS: &[&str] = &["textures.minecraft.net"];
 
 fn proxy_ipv4() -> Option<String> {
   use std::net::ToSocketAddrs;
@@ -1188,6 +1196,16 @@ fn prepare_server_hosts(
   // the game needs has to be listed, including the auth API that
   // authlib-injector talks to at startup.
   let mut lines = vec![format!("{ip} {host}")];
+
+  for host in GAME_HOSTS {
+    match resolve_ipv4(host, 443) {
+      Some(ip) => {
+        lines.push(format!("{ip} {host}"));
+        crate::diag::info(format!("game host {host} -> {ip}"));
+      }
+      None => crate::diag::warn(format!("{} {host}", crate::tr!("Не удалось разрешить", "Failed to resolve"))),
+    }
+  }
 
   if let Some((api_host, api_ip)) = api_host_entry() {
     if api_host != proxy_host() {
