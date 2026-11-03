@@ -1069,7 +1069,7 @@ fn launch_game(
         .map_err(|e| format!("{}: {e}", crate::tr!("Не удалось открыть game.log", "Failed to open game.log")))?,
     ));
 
-  crate::diag::info(format!("launch cmd: {:?}", command.get_args().collect::<Vec<_>>()));
+  crate::diag::info(format!("launch cmd: {:?}", masked_args(&command)));
 
   let mut child = command
     .spawn()
@@ -1126,6 +1126,37 @@ fn valid_server_id(value: &str) -> bool {
   !value.is_empty()
     && value.len() <= 32
     && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Launch arguments with credentials redacted: the access token is valid for a
+/// day and the log is a plain file the user may share or sync.
+fn masked_args(command: &std::process::Command) -> Vec<String> {
+  let mut redact = false;
+
+  command
+    .get_args()
+    .map(|arg| {
+      let text = arg.to_string_lossy();
+
+      if redact {
+        redact = false;
+        return "***".to_string();
+      }
+
+      if text == "--accessToken" || text == "--clientToken" {
+        redact = true;
+        return text.to_string();
+      }
+
+      for flag in ["--accessToken=", "--clientToken="] {
+        if text.starts_with(flag) {
+          return format!("{flag}***");
+        }
+      }
+
+      text.to_string()
+    })
+    .collect()
 }
 
 /// Host name of the configured API base url (`https://host:port/path` -> `host`).
@@ -1356,10 +1387,21 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
 #[cfg(test)]
 mod tests {
-  use super::{api_host_from, ticket_host, valid_ticket};
+  use super::{api_host_from, masked_args, ticket_host, valid_ticket};
   use crate::auth::dash_uuid;
 
   const TICKET: &str = "cjwwsjerq6ytlkcf36td25zcpdcnyeaqmilxnab5ua25ru3gwzlq";
+
+  #[test]
+  fn launch_args_hide_the_access_token() {
+    let mut command = std::process::Command::new("java");
+    command.args(["-Xmx2g", "--accessToken", "deadbeef", "--uuid", "abc", "--clientToken=cafe"]);
+
+    assert_eq!(
+      masked_args(&command),
+      vec!["-Xmx2g", "--accessToken", "***", "--uuid", "abc", "--clientToken=***"],
+    );
+  }
 
   #[test]
   fn host_carries_the_ticket() {
