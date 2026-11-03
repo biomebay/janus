@@ -50,6 +50,11 @@ export function buildConfig(options: BuildOptions): Record<string, unknown> {
       updater: {
         pubkey: options.updater.pubkey,
         endpoints: [options.updater.endpoint],
+        // Reject a manifest whose announced version does not match the version
+        // the artifact was signed for, so a tampered latest.json cannot pair a
+        // higher version with an older signed build (rollback attack). The CLI
+        // (>= 2.12) records the version in the signature's trusted comment.
+        requireSignedVersion: true,
       },
     };
   }
