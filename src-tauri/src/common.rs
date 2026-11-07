@@ -272,7 +272,7 @@ pub fn resolve_java() -> String {
   // UnsupportedClassVersionError.
   candidates
     .iter()
-    .find(|path| java_major(path).map_or(false, |major| major >= 17))
+    .find(|path| java_major(path).is_some_and(|major| major >= 17))
     .or_else(|| candidates.first())
     .map(|path| path.display().to_string())
     .unwrap_or_else(|| "java".to_string())
@@ -539,7 +539,7 @@ impl<'a> Progress<'a> {
 pub async fn download_file(
   url: &str,
   path: &Path,
-  mut progress: Option<&mut Progress<'_>>, // ex. `Обновление 2.1 МБ / 9.4 МБ · 43%`
+  progress: Option<&mut Progress<'_>>, // ex. `Обновление 2.1 МБ / 9.4 МБ · 43%`
 ) -> Result<(), String> {
   ensure_not_cancelled()?;
   if let Some(parent) = path.parent() {
@@ -553,7 +553,7 @@ pub async fn download_file(
     "{}.part",
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into())
   ));
-  let result = download_to(url, &partial, progress.as_deref_mut()).await;
+  let result = download_to(url, &partial, progress).await;
 
   match &result {
     Ok(()) => {
@@ -612,7 +612,7 @@ async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<
       p.tick(received, total, false);
     }
   }
-  if let Some(p) = progress.as_deref_mut() {
+  if let Some(p) = progress {
     p.tick(received, total, true);
   }
   Ok(())

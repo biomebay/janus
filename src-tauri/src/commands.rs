@@ -958,7 +958,7 @@ async fn sync_content(
 
     // Cheap check first: an unchanged file (size + mtime) is not hashed again.
     if let Some(stamp) = state.files.get(&file.path) {
-      if file_stamp(&local).map_or(false, |current| current.size == stamp.size && current.mtime == stamp.mtime) {
+      if file_stamp(&local).is_some_and(|current| current.size == stamp.size && current.mtime == stamp.mtime) {
         continue;
       }
     }
@@ -1852,7 +1852,7 @@ pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, 
       Err(crate::common::cancelled_error())
     }
     Err(error) => {
-      crate::diag::error(&format!("play_action failed: {error}"));
+      crate::diag::error(format!("play_action failed: {error}"));
       Err(format!("{error}\n{}: {}", crate::tr!("Лог", "Log"), crate::diag::path_display()))
     }
   }
