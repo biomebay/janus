@@ -135,6 +135,28 @@ struct ContentFile {
   /// that backend.
   #[serde(default)]
   bundle: Option<String>,
+  /// Client versions this file may be installed for. Empty = legacy entry,
+  /// which belongs to the old 1.20.4-only manifest.
+  #[serde(default, deserialize_with = "string_or_list")]
+  minecraft: Vec<String>,
+}
+
+/// Accepts `"1.20.4"` and `["1.20.1", "1.20.4"]` for the same field.
+fn string_or_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum Value {
+    One(String),
+    Many(Vec<String>),
+  }
+
+  Ok(match Value::deserialize(deserializer)? {
+    Value::One(value) => vec![value],
+    Value::Many(values) => values,
+  })
 }
 
 /// Whether a manifest entry belongs to the launch with `server` selected.
@@ -146,6 +168,60 @@ fn bundle_allowed(bundle: Option<&str>, server: Option<&str>) -> bool {
       None => true,
     },
   }
+}
+
+/// Files without a `minecraft` list predate multi-version content and were
+/// built for the 1.20.4 client.
+fn file_minecraft_allowed(file: &ContentFile, minecraft: &str) -> bool {
+  if file.minecraft.is_empty() {
+    return minecraft == "1.20.4";
+  }
+
+  file.minecraft.iter().any(|version| version == minecraft)
+}
+
+fn content_file_allowed(file: &ContentFile, server: Option<&str>, minecraft: &str) -> bool {
+  bundle_allowed(file.bundle.as_deref(), server) && file_minecraft_allowed(file, minecraft)
+}
+
+/// Bundle names to record for a server on one client version, newest first.
+fn content_bundle_names(server: Option<&str>, minecraft: &str) -> Vec<String> {
+  let mut names = vec![format!("base:{minecraft}"), "base".to_string()];
+
+  if let Some(server) = server {
+    names.insert(0, format!("server:{server}:{minecraft}"));
+    names.insert(1, format!("server:{server}"));
+  }
+
+  names
+}
+
+fn content_bundle_version(
+  manifest: &ContentManifest,
+  server: Option<&str>,
+  minecraft: &str,
+) -> Option<String> {
+  content_bundle_names(server, minecraft)
+    .iter()
+    .find_map(|name| manifest.bundles.get(name).map(|bundle| bundle.version.clone()))
+}
+
+/// Mod jars loaded for one launch.
+///
+/// `content/mods/**` is never scanned by Fabric, so every jar there is added
+/// explicitly. Legacy server jars under `mods/<server>/` are also added by hand;
+/// legacy base jars in `mods/` are auto-loaded by Fabric and must not be passed
+/// twice.
+fn content_mods<'a>(manifest: &'a ContentManifest, server: &str, minecraft: &str) -> Vec<&'a ContentFile> {
+  manifest
+    .files
+    .iter()
+    .filter(|file| content_file_allowed(file, Some(server), minecraft))
+    .filter(|file| {
+      file.path.ends_with(".jar")
+        && (file.path.starts_with("content/mods/") || file.path.starts_with(&format!("mods/{server}/")))
+    })
+    .collect()
 }
 
 /// Free memory the launcher may hand to the JVM, in megabytes.
@@ -879,7 +955,12 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
   Some(FileStamp { size: meta.len(), mtime })
 }
 
-async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) -> Result<ContentManifest, String> {
+async fn sync_content(
+  app: &AppHandle,
+  game_dir: &Path,
+  server: Option<&str>,
+  minecraft: &str,
+) -> Result<ContentManifest, String> {
   crate::diag::info("stage: content");
   emit(app, crate::tr!("Проверка файлов…", "Checking files…"), 33.0);
 
@@ -890,7 +971,7 @@ async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) ->
     .files
     .iter()
     .filter(|file| !file.path.starts_with("libraries/"))
-    .filter(|file| bundle_allowed(file.bundle.as_deref(), server))
+    .filter(|file| content_file_allowed(file, server, minecraft))
     .filter(|file| {
       let safe = crate::common::safe_content_path(&file.path);
 
@@ -992,11 +1073,14 @@ async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) ->
     return Err(format!("{}: {}", crate::tr!("Не установлен файл контента", "Content file is missing"), missing.path));
   }
 
-  // Mods dropped from the manifest must disappear from the game directory too.
-  // Every bundle counts here: mods of other servers stay on disk and are just
-  // not loaded.
-  let known: std::collections::HashSet<&str> =
-    manifest.files.iter().map(|file| file.path.as_str()).collect();
+  // Jars in the auto-scanned `mods/` tree that do not belong to this runtime
+  // and server must disappear: Fabric would load a 1.20.4 mod on a 1.20.1
+  // client. Content outside that tree is version-scoped by its path.
+  let known: std::collections::HashSet<&str> = files
+    .iter()
+    .filter(|file| file.path.starts_with("mods/"))
+    .map(|file| file.path.as_str())
+    .collect();
 
   for entry in walkdir::WalkDir::new(game_dir.join("mods")) {
     let Ok(entry) = entry else { continue };
@@ -1017,9 +1101,9 @@ async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) ->
     }
   }
 
-  for (name, bundle) in &manifest.bundles {
-    if bundle_allowed(Some(name.as_str()), server) {
-      state.bundles.insert(name.clone(), bundle.version.clone());
+  for name in content_bundle_names(server, minecraft) {
+    if let Some(bundle) = manifest.bundles.get(&name) {
+      state.bundles.insert(name, bundle.version.clone());
     }
   }
 
@@ -1168,6 +1252,7 @@ fn launch_game(
   manifest: &VersionManifest,
   loader: Option<&LoaderProfile>,
   java: &Path,
+  mods: &[PathBuf],
   nickname: &str,
   ram_mb: u32,
   server: Option<&str>,
@@ -1223,27 +1308,18 @@ fn launch_game(
     command.arg("-XstartOnFirstThread");
   }
 
-  // Server mods live in mods/<id>/ and are invisible to Fabric until added.
-  if let Some(id) = server {
-    let dir = game_dir.join("mods").join(id);
-    let mut jars: Vec<String> = Vec::new();
+  // Fabric auto-scans `mods/`; versioned content lives outside it and is
+  // loaded explicitly, so two client versions never see each other's mods.
+  if !mods.is_empty() {
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let list = mods
+      .iter()
+      .map(|path| path.to_string_lossy().replace("\\\\?\\", ""))
+      .collect::<Vec<_>>()
+      .join(separator);
 
-    if let Ok(entries) = fs::read_dir(&dir) {
-      for entry in entries.flatten() {
-        let path = entry.path();
-
-        if path.extension().map_or(false, |ext| ext == "jar") {
-          jars.push(path.to_string_lossy().to_string());
-        }
-      }
-    }
-
-    if !jars.is_empty() {
-      jars.sort();
-      let separator = if cfg!(windows) { ";" } else { ":" };
-      command.arg(format!("-Dfabric.addMods={}", jars.join(separator)));
-      crate::diag::info(format!("server mods: {} jar(s) from {}", jars.len(), dir.display()));
-    }
+    command.arg(format!("-Dfabric.addMods={list}"));
+    crate::diag::info(format!("mods: {} jar(s) for this launch", mods.len()));
   }
 
   let (target, hosts_file) = {
@@ -1809,11 +1885,7 @@ fn record_server_install(game_dir: &Path, target: &PlayTarget, manifest: &Conten
     .and_then(|raw| serde_json::from_str::<ServersState>(&raw).ok())
     .unwrap_or_default();
 
-  let bundle = manifest
-    .bundles
-    .get(&format!("server:{}", target.server))
-    .or_else(|| manifest.bundles.get("base"))
-    .map(|bundle| bundle.version.clone());
+  let bundle = content_bundle_version(manifest, Some(&target.server), &target.runtime.minecraft);
 
   state.servers.insert(
     target.server.clone(),
@@ -2014,7 +2086,7 @@ async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) 
   crate::java::ensure_jre(app, game_dir, target.runtime.java_major, 45.0, 52.0).await?;
 
   emit_prefetch(app, &target.server, crate::tr!("Проверка файлов…", "Checking files…"), 55.0);
-  let content = sync_content(app, game_dir, Some(&target.server)).await?;
+  let content = sync_content(app, game_dir, Some(&target.server), &target.runtime.minecraft).await?;
   install_assets(app, game_dir, &manifest).await?;
   enforce_client_mod(game_dir, target, &content)?;
 
@@ -2056,7 +2128,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   emit(app, format!("{} {}", crate::tr!("Клиент", "Client"), runtime.minecraft), 1.0);
 
   // The background prefetch may still be writing the same files.
-  let (manifest, loader, java) = {
+  let (manifest, loader, java, mods) = {
     let _install = install_lock().lock().await;
 
     let manifest = install_client(app, &game_dir, runtime, &paths).await?;
@@ -2066,7 +2138,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
     emit(app, format!("Java {}", runtime.java_major), 33.0);
     let java = crate::java::ensure_jre(app, &game_dir, runtime.java_major, 33.0, 36.0).await?;
 
-    let content = sync_content(app, &game_dir, server).await?;
+    let content = sync_content(app, &game_dir, server, &target.runtime.minecraft).await?;
     install_assets(app, &game_dir, &manifest).await?;
     enforce_client_mod(&game_dir, &target, &content)?;
 
@@ -2074,7 +2146,12 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
     ensure_pack_enabled(server).map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
     record_server_install(&game_dir, &target, &content);
 
-    (manifest, loader, java)
+    let mods: Vec<PathBuf> = content_mods(&content, &target.server, &target.runtime.minecraft)
+      .iter()
+      .map(|file| game_dir.join(&file.path))
+      .collect();
+
+    (manifest, loader, java, mods)
   };
 
   let authlib = install_authlib(app, &game_dir).await?;
@@ -2094,6 +2171,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
     &manifest,
     loader.as_ref(),
     &java,
+    &mods,
     nickname,
     ram_mb,
     server,
@@ -2105,7 +2183,11 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
 #[cfg(test)]
 mod tests {
-  use super::{api_host_from, build_classpath, catalog_default, masked_args, ticket_host, valid_ticket, Catalog, CatalogServer};
+  use super::{
+    api_host_from, build_classpath, catalog_default, content_bundle_version, content_file_allowed,
+    content_mods, masked_args, ticket_host, valid_ticket, Catalog, CatalogServer, ContentFile,
+    ContentManifest,
+  };
   use crate::auth::dash_uuid;
   use crate::mojang::{Artifact, Downloads, Library, LibraryDownloads, VersionManifest};
   use crate::runtime::{RuntimeDescriptor, RuntimePaths};
@@ -2182,6 +2264,76 @@ mod tests {
     assert_eq!(catalog_default(&catalog(Some("gone"), &["lobby", "bisquite"])).as_deref(), Some("lobby"));
     assert_eq!(catalog_default(&catalog(None, &["lobby", "bisquite"])).as_deref(), Some("lobby"));
     assert_eq!(catalog_default(&catalog(None, &[])), None);
+  }
+
+  fn content_file(path: &str, bundle: Option<&str>, minecraft: &[&str]) -> ContentFile {
+    ContentFile {
+      path: path.to_string(),
+      hash: "h".to_string(),
+      url: "https://example.invalid/file".to_string(),
+      bundle: bundle.map(str::to_string),
+      minecraft: minecraft.iter().map(|value| (*value).to_string()).collect(),
+    }
+  }
+
+  #[test]
+  fn content_files_are_filtered_by_client_version() {
+    let legacy = content_file("mods/sodium-1.20.4.jar", None, &[]);
+    let shared = content_file("mods/fasberry-client-1.4.0.jar", Some("base"), &["1.20.1", "1.20.4"]);
+    let old = content_file("content/mods/1.20.1/sodium.jar", Some("base"), &["1.20.1"]);
+    let server = content_file("content/mods/1.20.1/bisquite/hud.jar", Some("server:bisquite"), &["1.20.1"]);
+
+    assert!(content_file_allowed(&legacy, Some("bisquite"), "1.20.4"));
+    assert!(!content_file_allowed(&legacy, Some("bisquite"), "1.20.1"));
+    assert!(content_file_allowed(&shared, Some("bisquite"), "1.20.1"));
+    assert!(content_file_allowed(&old, Some("bisquite"), "1.20.1"));
+    assert!(!content_file_allowed(&old, Some("bisquite"), "1.20.4"));
+    assert!(content_file_allowed(&server, Some("bisquite"), "1.20.1"));
+    assert!(!content_file_allowed(&server, Some("lobby"), "1.20.1"));
+  }
+
+  #[test]
+  fn only_versioned_mods_are_added_explicitly() {
+    let manifest = ContentManifest {
+      files: vec![
+        content_file("mods/sodium-1.20.4.jar", None, &[]),
+        content_file("mods/fasberry-client-1.4.0.jar", Some("base"), &["1.20.1", "1.20.4"]),
+        content_file("content/mods/1.20.1/fabric-api.jar", Some("base"), &["1.20.1"]),
+        content_file("content/mods/1.20.1/bisquite/hud.jar", Some("server:bisquite"), &["1.20.1"]),
+        content_file("content/mods/1.20.1/lobby/hud.jar", Some("server:lobby"), &["1.20.1"]),
+      ],
+      bundles: Default::default(),
+    };
+
+    let mods = content_mods(&manifest, "bisquite", "1.20.1");
+    let paths: Vec<&str> = mods.iter().map(|file| file.path.as_str()).collect();
+
+    assert_eq!(
+      paths,
+      vec![
+        "content/mods/1.20.1/fabric-api.jar",
+        "content/mods/1.20.1/bisquite/hud.jar",
+      ]
+    );
+
+    // Legacy base jars under mods/ are auto-loaded by Fabric, never passed twice.
+    assert!(content_mods(&manifest, "bisquite", "1.20.4").is_empty());
+  }
+
+  #[test]
+  fn bundle_version_prefers_the_server_and_version() {
+    let mut manifest = ContentManifest { files: Vec::new(), bundles: Default::default() };
+    manifest.bundles.insert("base:1.20.1".to_string(), super::BundleInfo { version: "base-v".to_string(), files: Vec::new() });
+    manifest.bundles.insert("server:bisquite:1.20.1".to_string(), super::BundleInfo { version: "bisquite-v".to_string(), files: Vec::new() });
+
+    assert_eq!(
+      content_bundle_version(&manifest, Some("bisquite"), "1.20.1").as_deref(),
+      Some("bisquite-v")
+    );
+    assert_eq!(
+      content_bundle_version(&manifest, Some("lobby"), "1.20.1").as_deref(),
+      Some("base-v")
+    );
   }
 
   #[test]

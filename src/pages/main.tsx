@@ -1,7 +1,7 @@
 import { Icon } from "../shared/ui/icon";
 import {
-  cancelPlay, $dwnld, $content, $game, $playTarget, $prefetch, $selectedServer, $serverStatus,
-  startPlay, StatusPayload
+  baseBundleKey, cancelPlay, $dwnld, $content, $game, $playTarget, $prefetch, $selectedServer,
+  $serverStatus, serverBundleKey, startPlay, StatusPayload
 } from "../shared/components/main.model";
 import { $pack, $packState, $packUpdating } from "../shared/components/pack.model";
 import { formatBytes, formatEta } from "../shared/lib/format";
@@ -291,7 +291,15 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
   const launching = useAtomAccessor($dwnld.isActive);
   const gamePid = useAtomAccessor($game.pid);
 
-  const contentState = () => bundles()[`server:${props.shortName}`] ?? "ready";
+  const contentState = () => {
+    const minecraft = props.runtime?.minecraft
+    return (
+      bundles()[serverBundleKey(props.shortName, minecraft)] ??
+      bundles()[`server:${props.shortName}`] ??
+      bundles()[baseBundleKey(minecraft)] ??
+      "ready"
+    )
+  };
   const install = () => states()[props.shortName];
   const installing = () => install()?.running === true;
   const failed = () => Boolean(install()?.error);

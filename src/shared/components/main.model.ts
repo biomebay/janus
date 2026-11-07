@@ -407,6 +407,15 @@ export const $selectedServer = atom((ctx) => {
 
 export type BundleState = "ready" | "outdated" | "missing"
 
+/** Bundle keys are versioned once the manifest carries client versions. */
+export function serverBundleKey(server: string, minecraft?: string | null): string {
+  return minecraft ? `server:${server}:${minecraft}` : `server:${server}`
+}
+
+export function baseBundleKey(minecraft?: string | null): string {
+  return minecraft ? `base:${minecraft}` : "base"
+}
+
 /**
  * Installed content per bundle, from the last successful sync:
  * missing = first install needed, outdated = bundle version changed.
@@ -426,11 +435,20 @@ export const $content = atom(null, "content").pipe(
     /** State of the server the Play button will use. */
     state: atom((ctx): BundleState => {
       const target = ctx.spy($playTarget)
+      const data = ctx.spy($serverStatus.fetch.dataAtom)
       const bundles = ctx.spy($content.bundles)
 
       // Unknown (no manifest yet or API error) must not block Play.
       if (!target || Object.keys(bundles).length === 0) return "ready"
-      return bundles[`server:${target}`] ?? bundles.base ?? "ready"
+
+      const minecraft = data?.servers[target]?.runtime?.minecraft
+      return (
+        bundles[serverBundleKey(target, minecraft)] ??
+        bundles[`server:${target}`] ??
+        bundles[baseBundleKey(minecraft)] ??
+        bundles.base ??
+        "ready"
+      )
     }, `${name}.state`),
   }))
 )
