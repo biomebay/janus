@@ -259,7 +259,8 @@ fn extract_tar_gz(archive: &Path, target: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-  use super::{managed_binary, managed_root, single_directory};
+  use super::{extract_tar_gz, extract_zip, managed_binary, managed_root, single_directory};
+  use std::io::Write;
 
   #[test]
   fn jre_root_is_keyed_by_major() {
@@ -285,6 +286,55 @@ mod tests {
 
     assert_eq!(single_directory(&base), inner);
 
+    let _ = std::fs::remove_dir_all(&base);
+  }
+
+  #[test]
+  fn tar_gz_archive_is_unpacked_as_is() {
+    let base = std::env::temp_dir().join(format!("fasberry-jre-tar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(4);
+    header.set_mode(0o755);
+    header.set_cksum();
+    tar.append_data(&mut header, "jdk-21/bin/java", &b"java"[..]).unwrap();
+    let tar = tar.into_inner().unwrap();
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&tar).unwrap();
+    let archive = base.join("jre.tar.gz");
+    std::fs::write(&archive, encoder.finish().unwrap()).unwrap();
+
+    let out = base.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    extract_tar_gz(&archive, &out).unwrap();
+
+    assert!(out.join("jdk-21/bin/java").is_file());
+    let _ = std::fs::remove_dir_all(&base);
+  }
+
+  #[test]
+  fn zip_archive_loses_the_top_directory() {
+    let base = std::env::temp_dir().join(format!("fasberry-jre-zip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let archive = base.join("jre.zip");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    writer
+      .start_file("jdk-21/bin/java.exe", zip::write::SimpleFileOptions::default())
+      .unwrap();
+    writer.write_all(b"java").unwrap();
+    writer.finish().unwrap();
+
+    let out = base.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    extract_zip(&archive, &out).unwrap();
+
+    assert!(out.join("bin/java.exe").is_file());
     let _ = std::fs::remove_dir_all(&base);
   }
 }

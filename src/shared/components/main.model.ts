@@ -127,6 +127,21 @@ function watchPrefetch(ctx: Ctx) {
 
     if (!Object.values(states).some((state) => state.running)) {
       stopPrefetchWatcher()
+
+      // Drop local pending markers the backend does not know about (a lost
+      // reply): otherwise they would keep the Play button locked forever.
+      const local = ctx.get($prefetch.states)
+      const cleaned = { ...local }
+      let changed = false
+
+      for (const key of Object.keys(cleaned)) {
+        if (cleaned[key].running && !states[key]) {
+          delete cleaned[key]
+          changed = true
+        }
+      }
+
+      if (changed) $prefetch.states(ctx, cleaned)
       $content.check(ctx)
     }
   }, 1500)
@@ -361,6 +376,9 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
           if (!raw) return;
 
           if (raw[shortName]?.available) {
+            // Clicking the selected server is a no-op: no second install.
+            if (ctx.get(target) === shortName) return
+
             target(ctx, shortName);
             localStorage.setItem(REMEMBERED_SERVER_KEY, shortName);
             // Warm this server's runtime/content while the player looks around.
