@@ -2076,14 +2076,17 @@ async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) 
   ));
 
   let _install = install_lock().lock().await;
+  ensure_not_cancelled()?;
 
   emit_prefetch(app, &target.server, format!("{}: {}", crate::tr!("Клиент", "Client"), target.runtime.minecraft), 5.0);
   let manifest = install_client(app, game_dir, &target.runtime, &paths).await?;
   install_loader(app, game_dir, &target.runtime, &paths).await?;
   install_libraries(app, game_dir, &manifest, &paths).await?;
+  ensure_not_cancelled()?;
 
   emit_prefetch(app, &target.server, format!("Java {}", target.runtime.java_major), 45.0);
   crate::java::ensure_jre(app, game_dir, target.runtime.java_major, 45.0, 52.0).await?;
+  ensure_not_cancelled()?;
 
   emit_prefetch(app, &target.server, crate::tr!("Проверка файлов…", "Checking files…"), 55.0);
   let content = sync_content(app, game_dir, Some(&target.server), &target.runtime.minecraft).await?;

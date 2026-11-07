@@ -1,9 +1,9 @@
 //! Per-runtime Java management.
 //!
-//! A Minecraft version only runs on a JVM with the right major (1.19 on 17,
-//! 1.20.4 on 21). The launcher uses an installed JVM only when its major
-//! matches, otherwise it downloads a Temurin JRE for that major once and keeps
-//! it under `<game_dir>/java/jre<major>`.
+//! A Minecraft version needs a JVM at least as new as its Java major (1.19 on
+//! 17, 1.20.4 on 21). An installed newer JVM is reused; only when nothing is
+//! new enough does the launcher download a Temurin JRE for that major into
+//! `<game_dir>/java/jre<major>`.
 
 use serde::Deserialize;
 use std::fs;
@@ -88,8 +88,8 @@ pub async fn ensure_jre(
     return Ok(binary);
   }
 
-  if let Some(binary) = crate::common::java_for_major(major) {
-    crate::diag::info(format!("java {major}: using system {}", binary.display()));
+  if let Some((binary, found)) = crate::common::java_for_major(major) {
+    crate::diag::info(format!("java {major}: using Java {found} {}", binary.display()));
     return Ok(binary);
   }
 

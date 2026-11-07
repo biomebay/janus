@@ -269,29 +269,47 @@ pub fn resolve_java() -> String {
     .unwrap_or_else(|| "java".to_string())
 }
 
-/// Java binary whose major exactly matches `major`: the configured one first,
-/// then the usual install locations. Never returns a different major.
-pub fn java_for_major(major: u32) -> Option<PathBuf> {
+/// Best installed Java for `required`: an exact major first, then the oldest
+/// newer one. A newer JVM runs an older Minecraft; an older one never does.
+pub fn java_for_major(required: u32) -> Option<(PathBuf, u32)> {
+  let mut candidates: Vec<PathBuf> = Vec::new();
+
   if let Some(configured) = read_launcher_config().java_path {
     let trimmed = configured.trim();
-    let path = PathBuf::from(trimmed);
-
-    // The setting can be a bare command ("java") resolved through PATH.
-    if !trimmed.is_empty() && java_major(&path) == Some(major) {
-      return Some(path);
+    if !trimmed.is_empty() {
+      candidates.push(PathBuf::from(trimmed));
     }
   }
 
-  if let Some(path) = java_candidates()
-    .into_iter()
-    .find(|path| path.is_file() && java_major(path) == Some(major))
-  {
-    return Some(path);
+  candidates.extend(java_candidates().into_iter().filter(|path| path.is_file()));
+  candidates.push(PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }));
+
+  let mut best: Option<(PathBuf, u32)> = None;
+
+  for path in candidates {
+    let Some(major) = java_major(&path) else { continue };
+    if major < required {
+      continue;
+    }
+
+    match &best {
+      None => best = Some((path, major)),
+      Some((_, current)) if major < *current => best = Some((path, major)),
+      // Prefer the exact match over a newer JVM with the same rank.
+      Some((_, current)) if major == *current => {}
+      _ => {}
+    }
   }
 
-  let bare = PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" });
+  if let Some((_, major)) = &best {
+    if *major != required {
+      crate::diag::warn(format!(
+        "java {required}: using Java {major}; no exact match installed"
+      ));
+    }
+  }
 
-  (java_major(&bare) == Some(major)).then_some(bare)
+  best
 }
 
 /// Major version reported by `java -version`, if the binary answers at all.

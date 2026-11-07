@@ -97,6 +97,17 @@ export type PrefetchProgressPayload = {
 const PREFETCH_WATCHDOG_MS = 15 * 60_000
 
 let prefetchWatcher: ReturnType<typeof setInterval> | null = null
+let prefetchDebounce: ReturnType<typeof setTimeout> | null = null
+
+/** Selection changes fire fast; only the last one should start an install. */
+function schedulePrefetch(ctx: Ctx, server: string) {
+  if (prefetchDebounce) clearTimeout(prefetchDebounce)
+
+  prefetchDebounce = setTimeout(() => {
+    prefetchDebounce = null
+    $prefetch.start(ctx, server)
+  }, 400)
+}
 
 function stopPrefetchWatcher() {
   if (prefetchWatcher) {
@@ -382,7 +393,7 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
             target(ctx, shortName);
             localStorage.setItem(REMEMBERED_SERVER_KEY, shortName);
             // Warm this server's runtime/content while the player looks around.
-            $prefetch.start(ctx, shortName);
+            schedulePrefetch(ctx, shortName);
           }
         }, `${name}.select`)
       }))
@@ -512,7 +523,7 @@ $serverStatus.fetch.onFulfill.onCall((ctx, res) => {
   // The catalog default is warmed right after login; only a remembered
   // non-default choice needs its own background install here.
   if (next && next !== current && next !== defaultServerOf(res.servers)) {
-    $prefetch.start(ctx, next)
+    schedulePrefetch(ctx, next)
   }
 })
 
