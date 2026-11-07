@@ -103,7 +103,10 @@ export const $app = atom(null, "app").pipe(
     initAppInfo: action(async (ctx) => {
       const buildVersion = import.meta.env.VITE_BUILD_VERSION
       const version = buildVersion ?? await getVersion()
-        .catch(() => toast.error(m.toast_version_failed()))
+        .catch(() => {
+          toast.error(m.toast_version_failed())
+          return ""
+        })
 
       $appState.version(ctx, String(version))
       $appState.channel(ctx, import.meta.env.VITE_BUILD_CHANNEL ?? "dev")

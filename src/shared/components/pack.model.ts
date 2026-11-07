@@ -52,9 +52,9 @@ export const $pack = atom(null, "pack").pipe(
       withStatusesAtom(),
     ),
     update: reatomAsync(async (ctx): Promise<PackMetaPayload> => {
-      await ctx.schedule(() => invoke("pack_update"))
-
       const server = ctx.get($playTarget)
+      await ctx.schedule(() => invoke("pack_update", { server }))
+
       const res: PackCheckPayload = await ctx.schedule(() =>
         invoke<PackCheckPayload>("pack_check", { server })
       )

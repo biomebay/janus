@@ -1,4 +1,7 @@
-import { Show, type ParentComponent } from 'solid-js';
+import { onCleanup, onMount, Show, type ParentComponent } from 'solid-js';
+import { listen } from '@tauri-apps/api/event';
+import { useCtx } from '@reatom/npm-solid-js';
+import { applyProgress, type ProgressPayload } from './main.model';
 import { AppHeader } from './header';
 import { $appearance } from './appearance.model';
 import { $appState } from '../app.model';
@@ -32,6 +35,22 @@ const RootBackground = () => {
 }
 
 export const Wrapper: ParentComponent = (props) => {
+  const ctx = useCtx();
+
+  // The download keeps running when the player opens news or settings, so the
+  // listener lives in the always-mounted wrapper, not in the main screen.
+  onMount(() => {
+    let unlisten: (() => void) | undefined;
+
+    listen<ProgressPayload>('download-progress', (event) => applyProgress(ctx, event.payload))
+      .then((off) => {
+        unlisten = off;
+      })
+      .catch(() => {});
+
+    onCleanup(() => unlisten?.());
+  });
+
   return (
     <div
       data-tauri-drag-region

@@ -9,6 +9,7 @@ import { BASE_BACKGROUND_IMG } from "../shared/const"
 import { Background } from "../shared/ui/background"
 import { useAtomAccessor } from "../shared/lib/utils"
 import { m } from "../paraglide/messages"
+import { AppHeader } from "../shared/components/header"
 
 interface AuthFormElements extends HTMLFormControlsCollection {
   nickname: HTMLInputElement;
@@ -138,6 +139,8 @@ export const Auth = () => {
   return (
     <div data-tauri-drag-region class="flex items-center relative h-full justify-center w-full">
       <Background imgUrl={BASE_BACKGROUND_IMG} />
+      {/* No MainLayout on this route, so the window controls live here. */}
+      <AppHeader />
       <div class="flex flex-col items-center bg-neutral-900 gap-8 px-4 py-10 rounded-xl w-[50%] rounded-xl">
         <Switch fallback={<div>{m.auth_variant_missing()}</div>}>
           <Match when={variant() === 'basic'}>

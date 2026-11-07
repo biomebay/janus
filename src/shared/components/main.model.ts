@@ -192,6 +192,12 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
     )
   }))
 )
+// A failed status request used to be silent: the list stayed empty with no
+// explanation and "play" was still enabled.
+$serverStatus.fetch.onReject.onCall((_ctx, error) => {
+  toast.error(String(error))
+})
+
 export const $selectedServer = atom((ctx) => {
   const target = ctx.spy($serverStatus.selected);
   const data = ctx.spy($serverStatus.fetch.dataAtom);

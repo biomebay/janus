@@ -244,7 +244,7 @@ export const Settings = () => {
                     <SliderLabel as="p" class="text-white text-xl font-medium">
                       {m.settings_ram()}
                     </SliderLabel>
-                    <p>{ram()} MB</p>
+                    <p>{m.unit_mb({ value: ram() })}</p>
                   </div>
                 </Slider>
               </div>

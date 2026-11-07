@@ -1,8 +1,7 @@
-import { listen } from "@tauri-apps/api/event";
 import { Icon } from "../shared/ui/icon";
 import {
-  applyProgress, cancelPlay, $dwnld, $content, $game, $playTarget, $selectedServer, $serverStatus,
-  startPlay, StatusPayload, type ProgressPayload
+  cancelPlay, $dwnld, $content, $game, $playTarget, $selectedServer, $serverStatus,
+  startPlay, StatusPayload
 } from "../shared/components/main.model";
 import { $pack, $packState, $packUpdating } from "../shared/components/pack.model";
 import { formatBytes, formatEta } from "../shared/lib/format";
@@ -13,6 +12,7 @@ import { NewsListCard } from "./news";
 import { Button } from "../shared/ui/button";
 import { useAtomAccessor } from "../shared/lib/utils";
 import { m } from "../paraglide/messages";
+import { getLocale } from "../paraglide/runtime";
 
 const Play = () => {
   const ctx = useCtx()
@@ -96,7 +96,7 @@ const PackRefresh = () => {
 
     const since = installedAt()
     const when = since
-      ? m.main_pack_since({ date: new Date(since * 1000).toLocaleString() })
+      ? m.main_pack_since({ date: new Date(since * 1000).toLocaleString(getLocale()) })
       : ""
 
     if (state.status === "current") return m.main_pack_current({ since: when })
@@ -176,23 +176,6 @@ const DownloadResult = () => {
   const received = useAtomAccessor($dwnld.received)
   const total = useAtomAccessor($dwnld.total)
   const bytesPerSecond = useAtomAccessor($dwnld.bytesPerSecond)
-  const ctx = useCtx();
-
-  onMount(() => {
-    let unlisten: (() => void) | undefined;
-
-    async function setupListener() {
-      unlisten = await listen('download-progress', (event) => {
-        applyProgress(ctx, event.payload as ProgressPayload);
-      });
-    }
-
-    setupListener();
-
-    onCleanup(() => {
-      if (unlisten) unlisten();
-    });
-  });
 
   const speed = () => bytesPerSecond()
     ? m.unit_per_second({ value: formatBytes(bytesPerSecond()) })
@@ -282,7 +265,7 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
         <img
           src={props.thumbnail}
           alt={props.fullname}
-          class="object-cover"
+          class="object-cover h-full w-full"
           classList={{
             'grayscale-0': isSelected(),
             'grayscale': !isSelected()

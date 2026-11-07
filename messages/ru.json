@@ -28,7 +28,7 @@
   "main_loading": "Загрузка...",
   "main_exit_game": "Выйти из игры",
   "main_server_offline": "Недоступен",
-  "main_server_players": "{count} играют",
+  "main_server_players": "{count} в игре",
   "main_content_outdated": "Нужно обновить",
   "main_content_missing": "Не установлен",
   "main_no_description": "Описания нет",
