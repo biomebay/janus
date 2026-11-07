@@ -22,6 +22,7 @@
   "nav_auth": "Авторизация",
   "nav_settings": "Настройки",
   "nav_back": "Назад",
+  "main_choose_server": "Выберите сервер",
   "main_play": "Играть",
   "main_install": "Установить",
   "main_update": "Обновить",
@@ -114,5 +115,6 @@
   "update_failed": "Не удалось обновить: {error}",
   "api_unreachable": "Нет связи с API: {error}",
   "toast_download_stopping": "Останавливаем…",
-  "toast_prefetch_failed": "Не удалось подготовить клиент: {error}"
+  "toast_prefetch_failed": "Не удалось подготовить клиент: {error}",
+  "settings_paths_locked": "Дождитесь завершения установки или запуска"
 }

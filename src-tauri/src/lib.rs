@@ -3,6 +3,7 @@ mod commands;
 mod common;
 mod diag;
 mod i18n;
+mod java;
 mod mojang;
 mod pack;
 mod retry;
@@ -118,6 +119,7 @@ pub fn run() {
       commands::play_action,
       commands::prefetch,
       commands::prefetch_status,
+      commands::cancel_prefetch,
       commands::content_overview,
       commands::game_status,
       commands::kill_game,

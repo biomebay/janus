@@ -8,7 +8,7 @@ import { Separator } from "../ui/separator"
 import { Slider, SliderFill, SliderLabel, SliderThumb, SliderTrack } from "../ui/slider"
 import { Component, createSignal, For, JSX, Show, splitProps } from "solid-js"
 import { $settings, openSettingsPage, SYSTEM_EVENTS } from "./settings.model"
-import { $content, $game, $serverStatus } from "./main.model"
+import { $content, $dwnld, $game, $prefetch, $serverStatus } from "./main.model"
 import { m } from "../../paraglide/messages"
 import { getLocale, setLocale } from "../../paraglide/runtime"
 import { Button } from "../ui/button"
@@ -199,6 +199,13 @@ export const Settings = () => {
   const servers = useAtomAccessor($serverStatus.fetch.dataAtom);
   const bundles = useAtomAccessor($content.bundles);
   const page = useAtomAccessor($settings.page)
+  const launching = useAtomAccessor($dwnld.isActive)
+  const prefetchStates = useAtomAccessor($prefetch.states)
+
+  // The game directory and JVM cannot change while files are being installed
+  // or a launch is being prepared.
+  const pathsLocked = () =>
+    launching() || Object.values(prefetchStates()).some((state) => state.running)
 
   return (
     <Drawer side="top" open={isOpen()} onOpenChange={v => $settings.isOpen(ctx, v)}>
@@ -251,18 +258,19 @@ export const Settings = () => {
               <div class="flex flex-col gap-2 w-full pt-4">
                 <div class="flex items-center w-full justify-between gap-2">
                   <p class="text-white text-xl font-medium">{m.settings_game_dir()}</p>
-                  <Button class="h-9 px-4" onClick={() => $settings.gameDirOpen(ctx)}>
+                  <Button class="h-9 px-4" disabled={pathsLocked()} onClick={() => $settings.gameDirOpen(ctx)}>
                     {m.settings_open()}
                   </Button>
                 </div>
                 <div class="flex gap-2 w-full">
                   <input
-                    class="flex-1 bg-neutral-700 rounded-xl px-3 py-2 text-white text-sm outline-none"
+                    class="flex-1 bg-neutral-700 rounded-xl px-3 py-2 text-white text-sm outline-none disabled:opacity-50"
                     value={gameDir()}
+                    disabled={pathsLocked()}
                     spellcheck={false}
                     onInput={(e) => $settings.gameDir(ctx, e.currentTarget.value)}
                   />
-                  <Button class="h-10 px-4" onClick={() => $settings.gameDirSet(ctx, gameDir())}>
+                  <Button class="h-10 px-4" disabled={pathsLocked()} onClick={() => $settings.gameDirSet(ctx, gameDir())}>
                     {m.settings_save()}
                   </Button>
                 </div>
@@ -271,16 +279,20 @@ export const Settings = () => {
                 <p class="text-white text-xl font-medium">{m.settings_java()}</p>
                 <div class="flex gap-2 w-full">
                   <input
-                    class="flex-1 bg-neutral-700 rounded-xl px-3 py-2 text-white text-sm outline-none"
+                    class="flex-1 bg-neutral-700 rounded-xl px-3 py-2 text-white text-sm outline-none disabled:opacity-50"
                     value={javaPath()}
+                    disabled={pathsLocked()}
                     spellcheck={false}
                     onInput={(e) => $settings.javaPath(ctx, e.currentTarget.value)}
                   />
-                  <Button class="h-10 px-4" onClick={() => $settings.javaSet(ctx, javaPath())}>
+                  <Button class="h-10 px-4" disabled={pathsLocked()} onClick={() => $settings.javaSet(ctx, javaPath())}>
                     {m.settings_save()}
                   </Button>
                 </div>
                 <p class="text-xs text-white/50">{m.settings_java_hint()}</p>
+                <Show when={pathsLocked()}>
+                  <p class="text-xs text-amber-400">{m.settings_paths_locked()}</p>
+                </Show>
               </div>
             </div>
           </Category>

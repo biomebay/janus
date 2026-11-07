@@ -22,6 +22,7 @@
   "nav_auth": "Sign in",
   "nav_settings": "Settings",
   "nav_back": "Back",
+  "main_choose_server": "Choose a server",
   "main_play": "Play",
   "main_install": "Install",
   "main_update": "Update",
@@ -114,5 +115,6 @@
   "update_failed": "Update failed: {error}",
   "api_unreachable": "API unavailable: {error}",
   "toast_download_stopping": "Stopping…",
-  "toast_prefetch_failed": "Could not prepare the client: {error}"
+  "toast_prefetch_failed": "Could not prepare the client: {error}",
+  "settings_paths_locked": "Wait for the install or launch to finish"
 }

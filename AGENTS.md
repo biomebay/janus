@@ -37,7 +37,7 @@ mod `../mods`, proxy plugins `../plugins`. Launcher work is tracked in Linear
 - `src/shared/const/` - static asset URLs.
 - `src-tauri/src/` - `commands.rs` (launch, content, process), `auth.rs` (login,
   session, join ticket, game token), `pack.rs` (modpack sync), `mojang.rs`
-  (versions, libraries, arguments), `runtime.rs` (per-server client runtimes),
+  (versions, libraries, arguments), `runtime.rs` (per-server client runtimes), `java.rs` (JRE by major),
   `settings.rs` (paths, java, locale),
   `update.rs` (self-update via `tauri-plugin-updater`),
   `common.rs` (paths, http, hashing, downloads), `diag.rs` (logs), `i18n.rs`.

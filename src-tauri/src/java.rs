@@ -1,0 +1,290 @@
+//! Per-runtime Java management.
+//!
+//! A Minecraft version only runs on a JVM with the right major (1.19 on 17,
+//! 1.20.4 on 21). The launcher uses an installed JVM only when its major
+//! matches, otherwise it downloads a Temurin JRE for that major once and keeps
+//! it under `<game_dir>/java/jre<major>`.
+
+use serde::Deserialize;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use tauri::AppHandle;
+
+const ADOPTIUM_API: &str = "https://api.adoptium.net/v3/assets/latest";
+
+#[derive(Debug, Deserialize)]
+struct AdoptiumAsset {
+  binary: AdoptiumBinary,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdoptiumBinary {
+  package: AdoptiumPackage,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdoptiumPackage {
+  link: String,
+  checksum: String,
+  name: String,
+}
+
+fn adoptium_os() -> &'static str {
+  if cfg!(target_os = "windows") {
+    "windows"
+  } else if cfg!(target_os = "macos") {
+    "mac"
+  } else {
+    "linux"
+  }
+}
+
+fn adoptium_arch() -> &'static str {
+  match std::env::consts::ARCH {
+    "aarch64" => "aarch64",
+    _ => "x64",
+  }
+}
+
+fn binary_name() -> &'static str {
+  if cfg!(windows) { "java.exe" } else { "java" }
+}
+
+/// `<game_dir>/java/jre<major>`.
+fn managed_root(game_dir: &Path, major: u32) -> PathBuf {
+  game_dir.join("java").join(format!("jre{major}"))
+}
+
+fn managed_binary(root: &Path) -> PathBuf {
+  let relative = if cfg!(target_os = "macos") {
+    Path::new("Contents").join("Home").join("bin").join(binary_name())
+  } else {
+    Path::new("bin").join(binary_name())
+  };
+
+  root.join(relative)
+}
+
+/// Already downloaded JRE for this major, if the binary is in place.
+pub fn installed(game_dir: &Path, major: u32) -> Option<PathBuf> {
+  let binary = managed_binary(&managed_root(game_dir, major));
+  binary.is_file().then_some(binary)
+}
+
+/// JVM for exactly `major`: installed or system, otherwise download Temurin.
+///
+/// `from`/`to` are the download-progress range so a prefetch and a Play install
+/// keep their own bars consistent.
+pub async fn ensure_jre(
+  app: &AppHandle,
+  game_dir: &Path,
+  major: u32,
+  from: f64,
+  to: f64,
+) -> Result<PathBuf, String> {
+  if let Some(binary) = installed(game_dir, major) {
+    crate::diag::info(format!("java {major}: using managed {}", binary.display()));
+    return Ok(binary);
+  }
+
+  if let Some(binary) = crate::common::java_for_major(major) {
+    crate::diag::info(format!("java {major}: using system {}", binary.display()));
+    return Ok(binary);
+  }
+
+  crate::diag::info(format!("java {major}: downloading Temurin JRE"));
+  download_jre(app, game_dir, major, from, to).await
+}
+
+async fn download_jre(
+  app: &AppHandle,
+  game_dir: &Path,
+  major: u32,
+  from: f64,
+  to: f64,
+) -> Result<PathBuf, String> {
+  let url = format!(
+    "{ADOPTIUM_API}/{major}/hotspot?architecture={}&image_type=jre&os={}&vendor=eclipse",
+    adoptium_arch(),
+    adoptium_os()
+  );
+
+  let assets = crate::retry::with_retry(app, &format!("Java {major}"), || {
+    let url = url.clone();
+    Box::pin(async move {
+      let response = crate::common::http_get(&url).await?;
+      response
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json::<Vec<AdoptiumAsset>>()
+        .await
+        .map_err(|e| e.to_string())
+    })
+  })
+  .await?;
+
+  let package = assets
+    .into_iter()
+    .next()
+    .map(|asset| asset.binary.package)
+    .ok_or_else(|| format!("{}: {major}", crate::tr!("Нет JRE для Java", "No JRE build for Java")))?;
+
+  let java_dir = game_dir.join("java");
+  fs::create_dir_all(&java_dir).map_err(|e| e.to_string())?;
+
+  let archive = java_dir.join(format!(".download-{}", package.name.replace(['/', '\\'], "_")));
+  let mut progress = crate::common::Progress::new(
+    app,
+    "download-progress",
+    format!("Java {major}"),
+    from,
+    to,
+  );
+
+  crate::retry::download_verified(app, &package.link, &archive, None, Some(&mut progress)).await?;
+
+  if !crate::common::verify_sha256(&archive, &package.checksum) {
+    let _ = fs::remove_file(&archive);
+    return Err(format!(
+      "{}: Java {major}",
+      crate::tr!("Контрольная сумма JRE не совпала", "JRE checksum mismatch")
+    ));
+  }
+
+  let staging = java_dir.join(format!(".staging-{major}"));
+  let _ = fs::remove_dir_all(&staging);
+  fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+
+  let extracted = if package.name.ends_with(".zip") {
+    extract_zip(&archive, &staging)
+  } else {
+    extract_tar_gz(&archive, &staging)
+  };
+
+  if let Err(error) = extracted {
+    let _ = fs::remove_dir_all(&staging);
+    let _ = fs::remove_file(&archive);
+    return Err(error);
+  }
+
+  let source = single_directory(&staging);
+  let root = managed_root(game_dir, major);
+  let _ = fs::remove_dir_all(&root);
+
+  if let Some(parent) = root.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+
+  fs::rename(&source, &root).map_err(|e| e.to_string())?;
+  let _ = fs::remove_dir_all(&staging);
+  let _ = fs::remove_file(&archive);
+
+  let binary = managed_binary(&root);
+
+  if !binary.is_file() {
+    return Err(format!(
+      "{}: {}",
+      crate::tr!("В архиве JRE нет java", "The JRE archive has no java binary"),
+      binary.display()
+    ));
+  }
+
+  crate::diag::info(format!("java {major}: installed {}", binary.display()));
+  Ok(binary)
+}
+
+/// The archive holds one top-level directory (`jdk-21…/`); the JRE root is that
+/// directory's content, not the wrapper.
+fn single_directory(staging: &Path) -> PathBuf {
+  let Ok(entries) = fs::read_dir(staging) else {
+    return staging.to_path_buf();
+  };
+
+  let entries: Vec<_> = entries.flatten().collect();
+
+  if entries.len() == 1 && entries[0].file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+    entries[0].path()
+  } else {
+    staging.to_path_buf()
+  }
+}
+
+fn extract_zip(archive: &Path, target: &Path) -> Result<(), String> {
+  let file = fs::File::open(archive).map_err(|e| e.to_string())?;
+  let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+  for index in 0..zip.len() {
+    let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
+
+    if entry.is_dir() {
+      continue;
+    }
+
+    let name = entry.name().to_string();
+    let Some((_, relative)) = name.split_once('/') else {
+      continue;
+    };
+
+    if relative.is_empty() {
+      continue;
+    }
+
+    let destination = target.join(relative);
+
+    // Archives come from the network; never let an entry escape the JRE dir.
+    if !destination.starts_with(target) {
+      continue;
+    }
+
+    if let Some(parent) = destination.parent() {
+      fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let mut out = fs::File::create(&destination).map_err(|e| e.to_string())?;
+    io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+  }
+
+  Ok(())
+}
+
+fn extract_tar_gz(archive: &Path, target: &Path) -> Result<(), String> {
+  let file = fs::File::open(archive).map_err(|e| e.to_string())?;
+  let decoder = flate2::read::GzDecoder::new(file);
+  let mut tar = tar::Archive::new(decoder);
+  tar.set_preserve_permissions(true);
+  tar.set_preserve_mtime(true);
+  tar.unpack(target).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{managed_binary, managed_root, single_directory};
+
+  #[test]
+  fn jre_root_is_keyed_by_major() {
+    let root = managed_root(std::path::Path::new("/games"), 21);
+
+    assert_eq!(root, std::path::Path::new("/games/java/jre21"));
+    assert!(managed_binary(&root).ends_with(if cfg!(windows) {
+      std::path::Path::new("bin/java.exe")
+    } else if cfg!(target_os = "macos") {
+      std::path::Path::new("Contents/Home/bin/java")
+    } else {
+      std::path::Path::new("bin/java")
+    }));
+  }
+
+  #[test]
+  fn single_directory_unwraps_the_archive_root() {
+    let base = std::env::temp_dir().join(format!("fasberry-jre-{}", std::process::id()));
+    let inner = base.join("jdk-21.0.1-jre");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("marker"), b"x").unwrap();
+
+    assert_eq!(single_directory(&base), inner);
+
+    let _ = std::fs::remove_dir_all(&base);
+  }
+}

@@ -127,22 +127,46 @@ const PlayButton = () => {
   const ctx = useCtx()
   const isDownloading = useAtomAccessor($dwnld.isActive)
   const contentState = useAtomAccessor($content.state)
-  const prefetchRunning = useAtomAccessor($prefetch.running)
-  const prefetchReady = useAtomAccessor($prefetch.ready)
-  const prefetchError = useAtomAccessor($prefetch.error)
-  const prefetchMsg = useAtomAccessor($prefetch.msg)
-  const prefetchPercent = useAtomAccessor($prefetch.percent)
+  const target = useAtomAccessor($playTarget)
+  const states = useAtomAccessor($prefetch.states)
+  const messages = useAtomAccessor($prefetch.msg)
+  const percents = useAtomAccessor($prefetch.percent)
+  const servers = useAtomAccessor($serverStatus.fetch.dataAtom)
 
-  // Play stays locked until the default server is installed. A failed prefetch
-  // unlocks it: the launch retries and surfaces the real error.
-  const preparing = () => !prefetchReady() && !prefetchError()
+  // The state that gates the button belongs to the server Play would launch.
+  const currentKey = () =>
+    target() ?? Object.values(states()).find((state) => state.running)?.server ?? null
+  const current = () => {
+    const key = currentKey()
+    return key ? states()[key] : undefined
+  }
+
+  // Locked only while an install is actually running for this server. A missing
+  // entry means the launch will install on demand, not that the UI is stuck.
+  const preparing = () => {
+    const state = current()
+    return state
+      ? state.running || (!state.ready && !state.error)
+      : Object.values(states()).some((state) => state.running)
+  }
+
+  const noServer = () => Boolean(servers()) && !target()
+  const percent = () => {
+    const key = currentKey()
+    return key ? Math.round(percents()[key] ?? 0) : 0
+  }
+  const message = () => {
+    const key = currentKey()
+    return key ? messages()[key] : undefined
+  }
 
   const label = () => {
     if (isDownloading()) return m.main_loading()
-    if (preparing() || prefetchRunning()) {
-      const percent = Math.round(prefetchPercent())
-      return percent > 0 && percent < 100
-        ? m.main_preparing_percent({ percent: String(percent) })
+    if (noServer()) return m.main_choose_server()
+    if (preparing()) {
+      const value = percent()
+      return value > 0 && value < 100
+        ? m.main_preparing_percent({ percent: String(value) })
         : m.main_preparing()
     }
 
@@ -161,8 +185,8 @@ const PlayButton = () => {
       <Button
         onClick={() => startPlay(ctx)}
         variant="success"
-        disabled={isDownloading() || preparing()}
-        title={prefetchRunning() ? prefetchMsg() : undefined}
+        disabled={isDownloading() || preparing() || noServer()}
+        title={preparing() ? message() : undefined}
         class="w-full"
       >
         <Show when={isDownloading() || preparing()}>
@@ -172,8 +196,8 @@ const PlayButton = () => {
           {label()}
         </p>
       </Button>
-      <Show when={preparing() && prefetchMsg()}>
-        <p class="text-xs text-gray-400 text-center animate-pulse truncate">{prefetchMsg()}</p>
+      <Show when={preparing() && message()}>
+        <p class="text-xs text-gray-400 text-center animate-pulse truncate">{message()}</p>
       </Show>
     </div>
   )
@@ -262,24 +286,33 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
   const ctx = useCtx();
   const selected = useAtomAccessor($serverStatus.selected);
   const bundles = useAtomAccessor($content.bundles);
+  const states = useAtomAccessor($prefetch.states);
+  const percents = useAtomAccessor($prefetch.percent);
+  const launching = useAtomAccessor($dwnld.isActive);
+  const gamePid = useAtomAccessor($game.pid);
 
   const contentState = () => bundles()[`server:${props.shortName}`] ?? "ready";
+  const install = () => states()[props.shortName];
+  const installing = () => install()?.running === true;
+  const failed = () => Boolean(install()?.error);
+  const percent = () => Math.round(percents()[props.shortName] ?? 0);
+  const locked = () => launching() || Boolean(gamePid());
 
   const isSelected = () => selected() === props.shortName;
   const handleSelect = () => {
-    if (props.available) $serverStatus.selected.select(ctx, props.shortName)
+    if (props.available && !locked()) $serverStatus.selected.select(ctx, props.shortName)
   }
 
   return (
     <button
       type="button"
-      disabled={!props.available}
+      disabled={!props.available || locked()}
       class="flex flex-col group border-2 cursor-pointer relative overflow-hidden rounded-xl h-36 transition-colors"
       onClick={handleSelect}
       classList={{
         'border-white/80': isSelected(),
         'border-white/10': !isSelected(),
-        'cursor-not-allowed opacity-60': !props.available
+        'cursor-not-allowed opacity-60': !props.available || locked()
       }}
     >
       <div class="h-18 overflow-hidden w-full">
@@ -293,19 +326,45 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
           }}
         />
       </div>
+
+      <Show when={props.runtime?.minecraft}>
+        <span class="absolute top-1.5 right-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white/80">
+          {props.runtime?.minecraft}
+        </span>
+      </Show>
+
+      <Show when={failed()}>
+        <span
+          class="absolute top-1.5 left-1.5 rounded-md bg-amber-500 px-1 text-xs font-bold text-black"
+          title={install()?.error ?? ""}
+        >
+          !
+        </span>
+      </Show>
+
       <div class="flex flex-col p-2 items-start justify-center w-full bg-black h-18">
         <p class="font-semibold">
           {props.fullname}
         </p>
         <p class="font-medium">
-          {props.available ? m.main_server_players({ count: props.online }) : m.main_server_offline()}
+          {installing()
+            ? m.main_preparing_percent({ percent: String(percent()) })
+            : props.available
+              ? m.main_server_players({ count: props.online })
+              : m.main_server_offline()}
         </p>
-        <Show when={props.available && contentState() !== "ready"}>
+        <Show when={props.available && !installing() && contentState() !== "ready"}>
           <p class="text-xs uppercase text-amber-400">
             {contentState() === "outdated" ? m.main_content_outdated() : m.main_content_missing()}
           </p>
         </Show>
       </div>
+
+      <Show when={installing()}>
+        <div class="absolute bottom-0 left-0 right-0 h-1 bg-white/10">
+          <div class="h-full bg-green-500 transition-all duration-300" style={{ width: `${percent()}%` }} />
+        </div>
+      </Show>
     </button>
   )
 }

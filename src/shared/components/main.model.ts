@@ -1,5 +1,5 @@
 import { reatomAsync, withDataAtom, withStatusesAtom } from "@reatom/async"
-import { action, atom, batch } from "@reatom/core"
+import { action, atom, batch, type Ctx } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
@@ -77,11 +77,6 @@ export const applyProgress = action((ctx, {
   $dwnld.total(ctx, total ?? null)
   $dwnld.bytesPerSecond(ctx, bytesPerSecond ?? null)
 
-  // The background prefetch reuses the download pipeline; show its real
-  // percentage instead of an indefinite spinner.
-  if (ctx.get($prefetch.running)) {
-    $prefetch.progress(ctx, { message, percentage })
-  }
 }, "$dwnld.applyProgress")
 
 export type PrefetchState = {
@@ -93,73 +88,120 @@ export type PrefetchState = {
 }
 
 export type PrefetchProgressPayload = {
+  server: string,
   message: string,
   percentage: number,
 }
 
-/** Upper bound for a silent prefetch; a first asset install takes minutes. */
-const PREFETCH_TIMEOUT_MS = 15 * 60_000
+/** Watchdog for a lost IPC reply; the work itself can take minutes. */
+const PREFETCH_WATCHDOG_MS = 15 * 60_000
+
+let prefetchWatcher: ReturnType<typeof setInterval> | null = null
+
+function stopPrefetchWatcher() {
+  if (prefetchWatcher) {
+    clearInterval(prefetchWatcher)
+    prefetchWatcher = null
+  }
+}
 
 /**
- * Background install of the default server. The Play button stays disabled
- * until it finishes so a fresh install launches lobby instead of waiting on a
- * cold download. A failed prefetch unlocks Play anyway: the launch retries and
- * shows the real error.
+ * Poll the backend while an install runs. The command reply alone is not
+ * enough: a second call returns a "running" snapshot, and a lost reply must
+ * not leave the Play button locked.
+ */
+function watchPrefetch(ctx: Ctx) {
+  if (prefetchWatcher) return
+
+  const started = Date.now()
+  prefetchWatcher = setInterval(async () => {
+    if (Date.now() - started > PREFETCH_WATCHDOG_MS) {
+      stopPrefetchWatcher()
+      return
+    }
+
+    const states = await invoke<Record<string, PrefetchState>>("prefetch_status").catch(() => null)
+    if (!states) return
+
+    for (const state of Object.values(states)) $prefetch.apply(ctx, state)
+
+    if (!Object.values(states).some((state) => state.running)) {
+      stopPrefetchWatcher()
+      $content.check(ctx)
+    }
+  }, 1500)
+}
+
+/**
+ * Per-server background installs. The Play button is gated by the state of the
+ * server it would launch; a failure or watchdog timeout unlocks it so the
+ * launch retries and shows the real error.
  */
 export const $prefetch = atom(null, "prefetch").pipe(
   withAssign((_, name) => ({
-    server: atom<string | null>(null, `${name}.server`),
-    running: atom(false, `${name}.running`),
-    ready: atom(false, `${name}.ready`),
-    error: atom<string | null>(null, `${name}.error`),
-    msg: atom("", `${name}.msg`),
-    percent: atom(0, `${name}.percent`),
+    states: atom<Record<string, PrefetchState>>({}, `${name}.states`),
+    msg: atom<Record<string, string>>({}, `${name}.msg`),
+    percent: atom<Record<string, number>>({}, `${name}.percent`),
+
     apply: action((ctx, state: PrefetchState) => {
-      // A second concurrent prefetch returns its "still running" snapshot;
+      const server = state.server
+      if (!server) return
+
+      const states = ctx.get($prefetch.states)
+      const current = states[server]
+
+      // A second concurrent prefetch returns an older "still running" snapshot;
       // never let it downgrade a finished state into an endless spinner.
-      if (ctx.get($prefetch.ready) && !state.ready) return
+      if (current?.ready && !state.ready) return
 
-      $prefetch.server(ctx, state.server)
-      $prefetch.running(ctx, Boolean(state.running))
-      $prefetch.ready(ctx, Boolean(state.ready))
-      $prefetch.error(ctx, state.error ? String(state.error) : null)
-      if (state.ready) $prefetch.percent(ctx, 100)
+      $prefetch.states(ctx, { ...states, [server]: { ...state, server } })
+
+      if (state.ready) {
+        $prefetch.percent(ctx, { ...ctx.get($prefetch.percent), [server]: 100 })
+      }
     }, `${name}.apply`),
-    progress: action((ctx, payload: PrefetchProgressPayload) => {
-      $prefetch.msg(ctx, payload.message)
-      $prefetch.percent(ctx, payload.percentage)
-    }, `${name}.progress`),
-    start: reatomAsync(async (ctx) => {
-      // The GUI must never be locked by a lost IPC reply: after the timeout the
-      // Play button unlocks and the launch installs the remaining files itself.
-      const timeout = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("PREFETCH_TIMEOUT")), PREFETCH_TIMEOUT_MS)
-      )
 
-      const state = await ctx.schedule(() =>
-        Promise.race([invoke<PrefetchState>("prefetch"), timeout])
-      )
+    progress: action((ctx, payload: PrefetchProgressPayload) => {
+      const server = payload.server
+      if (!server) return
+
+      const states = ctx.get($prefetch.states)
+      const current = states[server]
+      if (current?.ready) return
+
+      $prefetch.percent(ctx, { ...ctx.get($prefetch.percent), [server]: payload.percentage })
+      $prefetch.msg(ctx, { ...ctx.get($prefetch.msg), [server]: payload.message })
+
+      if (!current?.running) {
+        $prefetch.states(ctx, {
+          ...states,
+          [server]: {
+            server,
+            minecraft: current?.minecraft ?? null,
+            running: true,
+            ready: false,
+            error: null,
+          },
+        })
+      }
+    }, `${name}.progress`),
+
+    start: reatomAsync(async (ctx, server?: string) => {
+      // The watchdog covers an IPC reply that never arrives.
+      setTimeout(() => watchPrefetch(ctx), 3000)
+
+      const state = await invoke<PrefetchState>("prefetch", { server: server ?? null })
+      const previousError = state.server
+        ? ctx.get($prefetch.states)[state.server]?.error
+        : undefined
+
       $prefetch.apply(ctx, state)
 
-      // A concurrent call can return a "still running" snapshot while the real
-      // install finishes in Rust. Watch the backend state until it settles so
-      // the Play button can never stay locked on a lost reply.
-      if (state.running && !state.ready) {
-        const started = Date.now()
-        const timer = setInterval(async () => {
-          if (Date.now() - started > PREFETCH_TIMEOUT_MS) {
-            clearInterval(timer)
-            return
-          }
-
-          const next = await invoke<PrefetchState>("prefetch_status").catch(() => null)
-          if (!next) return
-
-          $prefetch.apply(ctx, next)
-          if (next.ready) $content.check(ctx)
-          if (!next.running) clearInterval(timer)
-        }, 1500)
+      if (state.error && state.error !== previousError && !isCancelled(state.error)) {
+        toast.error(m.toast_prefetch_failed({ error: state.error }))
       }
+
+      if (state.running) watchPrefetch(ctx)
 
       // Bundle labels ("Установить"/"Играть") must reflect the fresh install.
       $content.check(ctx)
@@ -170,10 +212,10 @@ export const $prefetch = atom(null, "prefetch").pipe(
   }))
 )
 
-$prefetch.start.onReject.onCall((ctx, error) => {
-  $prefetch.running(ctx, false)
-  $prefetch.error(ctx, String(error))
-  toast.error(m.toast_prefetch_failed({ error: String(error) }))
+$prefetch.start.onReject.onCall((_ctx, error) => {
+  if (!isCancelled(error)) {
+    toast.error(m.toast_prefetch_failed({ error: String(error) }))
+  }
 })
 
 export const startPlay = reatomAsync(async (ctx) => {
@@ -252,6 +294,13 @@ export const cancelPlay = reatomAsync(async (ctx) => {
 startPlay.onFulfill.onCall((ctx) => {
   $game.refresh(ctx)
   $content.check(ctx)
+
+  // A successful launch proves the install is healthy; clear a stale prefetch
+  // error badge for this server.
+  const server = ctx.get($playTarget)
+  if (server) {
+    $prefetch.apply(ctx, { server, minecraft: null, running: false, ready: true, error: null })
+  }
   batch(ctx, () => {
     $dwnld.cancelling(ctx, false)
     $dwnld.msg(ctx, m.toast_download_started())
@@ -301,6 +350,8 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
           if (raw[shortName]?.available) {
             target(ctx, shortName);
             localStorage.setItem(REMEMBERED_SERVER_KEY, shortName);
+            // Warm this server's runtime/content while the player looks around.
+            $prefetch.start(ctx, shortName);
           }
         }, `${name}.select`)
       }))
@@ -408,6 +459,12 @@ $serverStatus.fetch.onFulfill.onCall((ctx, res) => {
     null
 
   $serverStatus.selected(ctx, next)
+
+  // The catalog default is warmed right after login; only a remembered
+  // non-default choice needs its own background install here.
+  if (next && next !== current && next !== defaultServerOf(res.servers)) {
+    $prefetch.start(ctx, next)
+  }
 })
 
 $serverStatus.fetch.onFulfill.onCall((ctx) => {

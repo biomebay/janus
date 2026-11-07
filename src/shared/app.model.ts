@@ -34,9 +34,13 @@ function applyDebugMode(ctx: Ctx, enabled: boolean) {
   if (enabled) {
     if (disconnectLogger) return
 
-    import("@reatom/logger").then(({ connectLogger }) => {
-      if (!disconnectLogger) disconnectLogger = connectLogger(ctx)
-    }).catch(() => undefined)
+    import("@reatom/logger")
+      .then(({ connectLogger }) => {
+        if (!disconnectLogger) {
+          disconnectLogger = connectLogger(ctx)
+        }
+      })
+      .catch(() => undefined)
   } else if (disconnectLogger) {
     disconnectLogger()
     disconnectLogger = null

@@ -80,9 +80,19 @@ struct CatalogServer {
   #[serde(default)]
   runtime: Option<RuntimeDescriptor>,
   #[serde(default)]
+  content: Option<CatalogContent>,
+  #[serde(default, rename = "clientMod")]
+  client_mod: Option<String>,
+  #[serde(default)]
   available: bool,
   #[serde(default)]
   excluded: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CatalogContent {
+  #[serde(default)]
+  pack: Option<String>,
 }
 
 /// `group:artifact:version[:classifier]` -> maven relative path.
@@ -869,7 +879,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
   Some(FileStamp { size: meta.len(), mtime })
 }
 
-async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) -> Result<(), String> {
+async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) -> Result<ContentManifest, String> {
   crate::diag::info("stage: content");
   emit(app, crate::tr!("Проверка файлов…", "Checking files…"), 33.0);
 
@@ -1017,7 +1027,7 @@ async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) ->
   state.files.retain(|path, _| game_dir.join(path).is_file());
   write_content_state(game_dir, &state);
 
-  Ok(())
+  Ok(manifest)
 }
 
 /// Step 5: vanilla assets (objects) for the asset index declared in the manifest.
@@ -1157,6 +1167,7 @@ fn launch_game(
   paths: &RuntimePaths,
   manifest: &VersionManifest,
   loader: Option<&LoaderProfile>,
+  java: &Path,
   nickname: &str,
   ram_mb: u32,
   server: Option<&str>,
@@ -1172,13 +1183,12 @@ fn launch_game(
   // breaks on macOS, where the game directory lives under "Application Support".
   let classpath = build_classpath(game_dir, paths, manifest, loader)?;
 
-  let java = crate::common::resolve_java();
-  let mut version_command = std::process::Command::new(&java);
+  let mut version_command = std::process::Command::new(java);
   crate::common::no_console(&mut version_command);
   let version = version_command
     .arg("-version")
     .output()
-    .map_err(|e| format!("{} ({java}). {}: {e}", crate::tr!("Java не найдена", "Java not found"), crate::tr!("Установите JDK 21 и укажите путь в настройках", "Install JDK 21 and set the path in settings")))?;
+    .map_err(|e| format!("{} ({}). {}: {e}", crate::tr!("Java не найдена", "Java not found"), java.display(), crate::tr!("Установите JDK или укажите путь в настройках", "Install a JDK or set the path in settings")))?;
 
   let version_line = String::from_utf8_lossy(&version.stderr)
     .lines()
@@ -1188,7 +1198,7 @@ fn launch_game(
 
   crate::diag::info(format!("java: {version_line}"));
 
-  let mut command = std::process::Command::new(crate::common::resolve_java());
+  let mut command = std::process::Command::new(java);
   crate::common::no_console(&mut command);
   command
     .current_dir(game_dir)
@@ -1707,6 +1717,8 @@ fn no_catalog_servers() -> String {
 struct PlayTarget {
   server: String,
   runtime: RuntimeDescriptor,
+  pack: Option<String>,
+  client_mod: String,
 }
 
 /// Resolves the server id and its runtime in one catalog read.
@@ -1723,7 +1735,12 @@ async fn resolve_target(
     return match requested {
       Some(server) => {
         crate::diag::warn("catalog unavailable, installing the legacy 1.20.4 runtime");
-        Ok(PlayTarget { server: server.to_string(), runtime: legacy() })
+        Ok(PlayTarget {
+          server: server.to_string(),
+          runtime: legacy(),
+          pack: None,
+          client_mod: "required".to_string(),
+        })
       }
       None => Err(crate::tr!(
         "Каталог серверов недоступен, не удалось выбрать сервер по умолчанию",
@@ -1744,12 +1761,18 @@ async fn resolve_target(
     None => catalog_default(&catalog).ok_or_else(no_catalog_servers)?,
   };
 
-  let runtime = match catalog.servers.get(&server).and_then(|entry| entry.runtime.clone()) {
+  let entry = catalog.servers.get(&server);
+  let runtime = match entry.and_then(|entry| entry.runtime.clone()) {
     Some(runtime) => runtime.normalized()?,
     None => legacy(),
   };
+  let pack = entry.and_then(|entry| entry.content.as_ref()).and_then(|content| content.pack.clone());
+  let client_mod = entry
+    .and_then(|entry| entry.client_mod.clone())
+    .filter(|value| value == "optional")
+    .unwrap_or_else(|| "required".to_string());
 
-  Ok(PlayTarget { server, runtime })
+  Ok(PlayTarget { server, runtime, pack, client_mod })
 }
 
 /// Serializes installs: a background prefetch and a Play click can overlap.
@@ -1758,7 +1781,94 @@ fn install_lock() -> &'static tokio::sync::Mutex<()> {
   LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-/// Background install of the default server, so the first Play click is instant.
+fn servers_state_path(game_dir: &Path) -> PathBuf {
+  game_dir.join("logs").join("servers.state.json")
+}
+
+/// What is installed for one server, from the last successful prefetch/launch.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerInstall {
+  runtime: Option<String>,
+  minecraft: Option<String>,
+  bundle: Option<String>,
+  pack: Option<String>,
+  last_used: Option<u64>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct ServersState {
+  #[serde(default)]
+  servers: std::collections::HashMap<String, ServerInstall>,
+}
+
+fn record_server_install(game_dir: &Path, target: &PlayTarget, manifest: &ContentManifest) {
+  let path = servers_state_path(game_dir);
+  let mut state = fs::read_to_string(&path)
+    .ok()
+    .and_then(|raw| serde_json::from_str::<ServersState>(&raw).ok())
+    .unwrap_or_default();
+
+  let bundle = manifest
+    .bundles
+    .get(&format!("server:{}", target.server))
+    .or_else(|| manifest.bundles.get("base"))
+    .map(|bundle| bundle.version.clone());
+
+  state.servers.insert(
+    target.server.clone(),
+    ServerInstall {
+      runtime: Some(target.runtime.key()),
+      minecraft: Some(target.runtime.minecraft.clone()),
+      bundle,
+      pack: target.pack.clone(),
+      last_used: std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_secs()),
+    },
+  );
+
+  if let Some(parent) = path.parent() {
+    let _ = fs::create_dir_all(parent);
+  }
+
+  if let Ok(raw) = serde_json::to_vec_pretty(&state) {
+    let _ = fs::write(path, raw);
+  }
+}
+
+/// A required client mod must be on disk before the game starts; otherwise the
+/// launch would silently open vanilla (or a different version) instead.
+fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest: &ContentManifest) -> Result<(), String> {
+  if target.client_mod != "required" {
+    return Ok(());
+  }
+
+  let present = manifest.files.iter().any(|file| {
+    file.path.starts_with("mods/")
+      && file.path.ends_with(".jar")
+      && !file.path.starts_with(&format!("mods/{}/", target.server))
+      && matches!(file.bundle.as_deref(), None | Some("") | Some("base"))
+      && game_dir.join(&file.path).is_file()
+  });
+
+  if present {
+    return Ok(());
+  }
+
+  Err(format!(
+    "{}: {} ({})",
+    crate::tr!(
+      "Клиентский мод не установлен для этой версии",
+      "The client mod is not installed for this version"
+    ),
+    target.server,
+    target.runtime.minecraft
+  ))
+}
+
+/// Per-server background install state.
 #[derive(Clone, Default, serde::Serialize)]
 pub struct PrefetchState {
   server: Option<String>,
@@ -1768,84 +1878,123 @@ pub struct PrefetchState {
   error: Option<String>,
 }
 
-static PREFETCH: std::sync::Mutex<Option<PrefetchState>> = std::sync::Mutex::new(None);
+fn prefetch_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, PrefetchState>> {
+  static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, PrefetchState>>> =
+    std::sync::OnceLock::new();
 
-fn prefetch_state() -> Option<PrefetchState> {
-  PREFETCH.lock().ok().and_then(|state| state.clone())
+  MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn set_prefetch(state: PrefetchState) {
-  if let Ok(mut slot) = PREFETCH.lock() {
-    *slot = Some(state);
+fn prefetch_state(server: &str) -> Option<PrefetchState> {
+  prefetch_map().lock().ok().and_then(|map| map.get(server).cloned())
+}
+
+fn prefetch_states() -> std::collections::HashMap<String, PrefetchState> {
+  prefetch_map().lock().map(|map| map.clone()).unwrap_or_default()
+}
+
+fn set_prefetch(server: &str, state: PrefetchState) {
+  if let Ok(mut map) = prefetch_map().lock() {
+    map.insert(server.to_string(), state);
   }
 }
 
 #[tauri::command]
-pub fn prefetch_status() -> Option<PrefetchState> {
-  prefetch_state()
+pub fn prefetch_status() -> std::collections::HashMap<String, PrefetchState> {
+  prefetch_states()
+}
+
+/// Stops a background prefetch. The next Play resets the flag itself.
+#[tauri::command]
+pub fn cancel_prefetch() {
+  crate::common::request_cancel();
 }
 
 #[derive(Clone, serde::Serialize)]
 struct PrefetchProgress {
+  server: String,
   message: String,
   percentage: f64,
 }
 
-fn emit_prefetch(app: &AppHandle, message: impl Into<String>, percentage: f64) {
-  let _ = app.emit("prefetch-progress", PrefetchProgress { message: message.into(), percentage });
+fn emit_prefetch(app: &AppHandle, server: &str, message: impl Into<String>, percentage: f64) {
+  let _ = app.emit(
+    "prefetch-progress",
+    PrefetchProgress {
+      server: server.to_string(),
+      message: message.into(),
+      percentage,
+    },
+  );
 }
 
-/// Installs the default server's client, content and pack in the background.
+/// Installs one server's client, content and pack in the background.
+///
+/// `server = None` means the catalog default, which is what the launcher warms
+/// right after login.
 #[tauri::command]
-pub async fn prefetch(app: AppHandle) -> Result<PrefetchState, String> {
-  if let Some(state) = prefetch_state() {
+pub async fn prefetch(app: AppHandle, server: Option<String>) -> Result<PrefetchState, String> {
+  let game_dir = get_game_dir();
+  let _ = fs::create_dir_all(&game_dir);
+
+  let target = resolve_target(&app, &game_dir, server.as_deref()).await?;
+  let key = target.server.clone();
+
+  if let Some(state) = prefetch_state(&key) {
     if state.running {
       return Ok(state);
     }
   }
 
-  let game_dir = get_game_dir();
-  let _ = fs::create_dir_all(&game_dir);
+  // A previous Play may have left the cancel flag set.
+  crate::common::reset_cancel();
 
-  set_prefetch(PrefetchState { running: true, ..Default::default() });
-  crate::diag::info("prefetch start");
+  set_prefetch(
+    &key,
+    PrefetchState {
+      server: Some(key.clone()),
+      minecraft: Some(target.runtime.minecraft.clone()),
+      running: true,
+      ready: false,
+      error: None,
+    },
+  );
+  crate::diag::info(format!("prefetch start: {key}"));
 
-  let result = prefetch_default(&app, &game_dir).await;
+  let result = prefetch_server(&app, &game_dir, &target).await;
 
   let state = match result {
-    Ok((server, runtime)) => PrefetchState {
-      server: Some(server),
-      minecraft: Some(runtime.minecraft),
+    Ok(()) => PrefetchState {
+      server: Some(key.clone()),
+      minecraft: Some(target.runtime.minecraft.clone()),
       running: false,
       ready: true,
       error: None,
     },
     Err(error) => {
-      crate::diag::warn(format!("prefetch failed: {error}"));
-      let previous = prefetch_state().unwrap_or_default();
+      crate::diag::warn(format!("prefetch failed: {key}: {error}"));
+      let previous = prefetch_state(&key).unwrap_or_default();
       PrefetchState { running: false, ready: false, error: Some(error.clone()), ..previous }
     }
   };
 
-  set_prefetch(state.clone());
+  set_prefetch(&key, state.clone());
 
   match &state.error {
     None => {
       let _ = app.emit("prefetch-done", state.clone());
-      Ok(state)
     }
     Some(error) => {
       let _ = app.emit("prefetch-error", error.clone());
-      Err(error.clone())
     }
   }
+
+  // The state, including the error, is the reply: the UI needs the server id
+  // to show the failure on the right list item.
+  Ok(state)
 }
 
-async fn prefetch_default(
-  app: &AppHandle,
-  game_dir: &Path,
-) -> Result<(String, RuntimeDescriptor), String> {
-  let target = resolve_target(app, game_dir, None).await?;
+async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) -> Result<(), String> {
   let paths = RuntimePaths::new(game_dir, &target.runtime);
 
   crate::diag::info(format!(
@@ -1856,23 +2005,33 @@ async fn prefetch_default(
 
   let _install = install_lock().lock().await;
 
-  emit_prefetch(app, format!("{}: {}", crate::tr!("Клиент", "Client"), target.runtime.minecraft), 5.0);
+  emit_prefetch(app, &target.server, format!("{}: {}", crate::tr!("Клиент", "Client"), target.runtime.minecraft), 5.0);
   let manifest = install_client(app, game_dir, &target.runtime, &paths).await?;
   install_loader(app, game_dir, &target.runtime, &paths).await?;
   install_libraries(app, game_dir, &manifest, &paths).await?;
 
-  emit_prefetch(app, crate::tr!("Проверка файлов…", "Checking files…"), 50.0);
-  sync_content(app, game_dir, Some(&target.server)).await?;
-  install_assets(app, game_dir, &manifest).await?;
+  emit_prefetch(app, &target.server, format!("Java {}", target.runtime.java_major), 45.0);
+  crate::java::ensure_jre(app, game_dir, target.runtime.java_major, 45.0, 52.0).await?;
 
-  emit_prefetch(app, crate::tr!("Ресурс-пак…", "Resource pack…"), 90.0);
+  emit_prefetch(app, &target.server, crate::tr!("Проверка файлов…", "Checking files…"), 55.0);
+  let content = sync_content(app, game_dir, Some(&target.server)).await?;
+  install_assets(app, game_dir, &manifest).await?;
+  enforce_client_mod(game_dir, target, &content)?;
+
+  emit_prefetch(app, &target.server, crate::tr!("Ресурс-пак…", "Resource pack…"), 90.0);
   ensure_pack_enabled(Some(&target.server))
     .map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
 
-  emit_prefetch(app, crate::tr!("Готово", "Ready"), 100.0);
-  crate::diag::info(format!("prefetch ready: server={} runtime={}", target.server, target.runtime.key()));
+  record_server_install(game_dir, target, &content);
 
-  Ok((target.server, target.runtime))
+  emit_prefetch(app, &target.server, crate::tr!("Готово", "Ready"), 100.0);
+  crate::diag::info(format!(
+    "prefetch ready: server={} runtime={}",
+    target.server,
+    target.runtime.key()
+  ));
+
+  Ok(())
 }
 
 async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&str>) -> Result<(), String> {
@@ -1897,19 +2056,25 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   emit(app, format!("{} {}", crate::tr!("Клиент", "Client"), runtime.minecraft), 1.0);
 
   // The background prefetch may still be writing the same files.
-  let (manifest, loader) = {
+  let (manifest, loader, java) = {
     let _install = install_lock().lock().await;
 
     let manifest = install_client(app, &game_dir, runtime, &paths).await?;
     let loader = install_loader(app, &game_dir, runtime, &paths).await?;
     install_libraries(app, &game_dir, &manifest, &paths).await?;
-    sync_content(app, &game_dir, server).await?;
+
+    emit(app, format!("Java {}", runtime.java_major), 33.0);
+    let java = crate::java::ensure_jre(app, &game_dir, runtime.java_major, 33.0, 36.0).await?;
+
+    let content = sync_content(app, &game_dir, server).await?;
     install_assets(app, &game_dir, &manifest).await?;
+    enforce_client_mod(&game_dir, &target, &content)?;
 
     emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
     ensure_pack_enabled(server).map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
+    record_server_install(&game_dir, &target, &content);
 
-    (manifest, loader)
+    (manifest, loader, java)
   };
 
   let authlib = install_authlib(app, &game_dir).await?;
@@ -1928,6 +2093,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
     &paths,
     &manifest,
     loader.as_ref(),
+    &java,
     nickname,
     ram_mb,
     server,
@@ -1997,7 +2163,13 @@ mod tests {
         .map(|server| {
           (
             (*server).to_string(),
-            CatalogServer { runtime: None, available: true, excluded: false },
+            CatalogServer {
+              runtime: None,
+              content: None,
+              client_mod: None,
+              available: true,
+              excluded: false,
+            },
           )
         })
         .collect(),

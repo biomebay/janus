@@ -269,6 +269,31 @@ pub fn resolve_java() -> String {
     .unwrap_or_else(|| "java".to_string())
 }
 
+/// Java binary whose major exactly matches `major`: the configured one first,
+/// then the usual install locations. Never returns a different major.
+pub fn java_for_major(major: u32) -> Option<PathBuf> {
+  if let Some(configured) = read_launcher_config().java_path {
+    let trimmed = configured.trim();
+    let path = PathBuf::from(trimmed);
+
+    // The setting can be a bare command ("java") resolved through PATH.
+    if !trimmed.is_empty() && java_major(&path) == Some(major) {
+      return Some(path);
+    }
+  }
+
+  if let Some(path) = java_candidates()
+    .into_iter()
+    .find(|path| path.is_file() && java_major(path) == Some(major))
+  {
+    return Some(path);
+  }
+
+  let bare = PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" });
+
+  (java_major(&bare) == Some(major)).then_some(bare)
+}
+
 /// Major version reported by `java -version`, if the binary answers at all.
 pub fn java_major(path: &Path) -> Option<u32> {
   let mut command = std::process::Command::new(path);
