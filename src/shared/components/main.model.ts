@@ -76,6 +76,12 @@ export const applyProgress = action((ctx, {
   $dwnld.received(ctx, received ?? null)
   $dwnld.total(ctx, total ?? null)
   $dwnld.bytesPerSecond(ctx, bytesPerSecond ?? null)
+
+  // The background prefetch reuses the download pipeline; show its real
+  // percentage instead of an indefinite spinner.
+  if (ctx.get($prefetch.running)) {
+    $prefetch.progress(ctx, { message, percentage })
+  }
 }, "$dwnld.applyProgress")
 
 export type PrefetchState = {
@@ -90,6 +96,9 @@ export type PrefetchProgressPayload = {
   message: string,
   percentage: number,
 }
+
+/** Upper bound for a silent prefetch; a first asset install takes minutes. */
+const PREFETCH_TIMEOUT_MS = 15 * 60_000
 
 /**
  * Background install of the default server. The Play button stays disabled
@@ -106,6 +115,10 @@ export const $prefetch = atom(null, "prefetch").pipe(
     msg: atom("", `${name}.msg`),
     percent: atom(0, `${name}.percent`),
     apply: action((ctx, state: PrefetchState) => {
+      // A second concurrent prefetch returns its "still running" snapshot;
+      // never let it downgrade a finished state into an endless spinner.
+      if (ctx.get($prefetch.ready) && !state.ready) return
+
       $prefetch.server(ctx, state.server)
       $prefetch.running(ctx, Boolean(state.running))
       $prefetch.ready(ctx, Boolean(state.ready))
@@ -117,8 +130,37 @@ export const $prefetch = atom(null, "prefetch").pipe(
       $prefetch.percent(ctx, payload.percentage)
     }, `${name}.progress`),
     start: reatomAsync(async (ctx) => {
-      const state = await ctx.schedule(() => invoke<PrefetchState>("prefetch"))
+      // The GUI must never be locked by a lost IPC reply: after the timeout the
+      // Play button unlocks and the launch installs the remaining files itself.
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("PREFETCH_TIMEOUT")), PREFETCH_TIMEOUT_MS)
+      )
+
+      const state = await ctx.schedule(() =>
+        Promise.race([invoke<PrefetchState>("prefetch"), timeout])
+      )
       $prefetch.apply(ctx, state)
+
+      // A concurrent call can return a "still running" snapshot while the real
+      // install finishes in Rust. Watch the backend state until it settles so
+      // the Play button can never stay locked on a lost reply.
+      if (state.running && !state.ready) {
+        const started = Date.now()
+        const timer = setInterval(async () => {
+          if (Date.now() - started > PREFETCH_TIMEOUT_MS) {
+            clearInterval(timer)
+            return
+          }
+
+          const next = await invoke<PrefetchState>("prefetch_status").catch(() => null)
+          if (!next) return
+
+          $prefetch.apply(ctx, next)
+          if (next.ready) $content.check(ctx)
+          if (!next.running) clearInterval(timer)
+        }, 1500)
+      }
+
       // Bundle labels ("Установить"/"Играть") must reflect the fresh install.
       $content.check(ctx)
       return state

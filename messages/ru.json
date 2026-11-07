@@ -27,6 +27,7 @@
   "main_update": "Обновить",
   "main_loading": "Загрузка...",
   "main_preparing": "Подготовка…",
+  "main_preparing_percent": "Подготовка… {percent}%",
   "main_exit_game": "Выйти из игры",
   "main_server_offline": "Недоступен",
   "main_server_players": "{count} в игре",

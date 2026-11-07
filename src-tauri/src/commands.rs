@@ -1808,6 +1808,7 @@ pub async fn prefetch(app: AppHandle) -> Result<PrefetchState, String> {
   let _ = fs::create_dir_all(&game_dir);
 
   set_prefetch(PrefetchState { running: true, ..Default::default() });
+  crate::diag::info("prefetch start");
 
   let result = prefetch_default(&app, &game_dir).await;
 
@@ -1847,6 +1848,12 @@ async fn prefetch_default(
   let target = resolve_target(app, game_dir, None).await?;
   let paths = RuntimePaths::new(game_dir, &target.runtime);
 
+  crate::diag::info(format!(
+    "prefetch: server={} runtime={}",
+    target.server,
+    target.runtime.key()
+  ));
+
   let _install = install_lock().lock().await;
 
   emit_prefetch(app, format!("{}: {}", crate::tr!("Клиент", "Client"), target.runtime.minecraft), 5.0);
@@ -1863,6 +1870,7 @@ async fn prefetch_default(
     .map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
 
   emit_prefetch(app, crate::tr!("Готово", "Ready"), 100.0);
+  crate::diag::info(format!("prefetch ready: server={} runtime={}", target.server, target.runtime.key()));
 
   Ok((target.server, target.runtime))
 }

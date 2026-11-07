@@ -131,6 +131,7 @@ const PlayButton = () => {
   const prefetchReady = useAtomAccessor($prefetch.ready)
   const prefetchError = useAtomAccessor($prefetch.error)
   const prefetchMsg = useAtomAccessor($prefetch.msg)
+  const prefetchPercent = useAtomAccessor($prefetch.percent)
 
   // Play stays locked until the default server is installed. A failed prefetch
   // unlocks it: the launch retries and surfaces the real error.
@@ -138,7 +139,12 @@ const PlayButton = () => {
 
   const label = () => {
     if (isDownloading()) return m.main_loading()
-    if (preparing() || prefetchRunning()) return m.main_preparing()
+    if (preparing() || prefetchRunning()) {
+      const percent = Math.round(prefetchPercent())
+      return percent > 0 && percent < 100
+        ? m.main_preparing_percent({ percent: String(percent) })
+        : m.main_preparing()
+    }
 
     switch (contentState()) {
       case "missing":
@@ -151,20 +157,25 @@ const PlayButton = () => {
   }
 
   return (
-    <Button
-      onClick={() => startPlay(ctx)}
-      variant="success"
-      disabled={isDownloading() || preparing()}
-      title={prefetchRunning() ? prefetchMsg() : undefined}
-      class="w-60"
-    >
-      <Show when={isDownloading() || preparing()}>
-        <Icon name="sprite:loader-2" class="w-5 h-5 animate-spin duration-200" />
+    <div class="flex flex-col gap-1 w-60">
+      <Button
+        onClick={() => startPlay(ctx)}
+        variant="success"
+        disabled={isDownloading() || preparing()}
+        title={prefetchRunning() ? prefetchMsg() : undefined}
+        class="w-full"
+      >
+        <Show when={isDownloading() || preparing()}>
+          <Icon name="sprite:loader-2" class="w-5 h-5 animate-spin duration-200" />
+        </Show>
+        <p class="text-xl text-white font-semibold uppercase">
+          {label()}
+        </p>
+      </Button>
+      <Show when={preparing() && prefetchMsg()}>
+        <p class="text-xs text-gray-400 text-center animate-pulse truncate">{prefetchMsg()}</p>
       </Show>
-      <p class="text-xl text-white font-semibold uppercase">
-        {label()}
-      </p>
-    </Button>
+    </div>
   )
 }
 

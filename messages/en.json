@@ -27,6 +27,7 @@
   "main_update": "Update",
   "main_loading": "Loading...",
   "main_preparing": "Preparing…",
+  "main_preparing_percent": "Preparing… {percent}%",
   "main_exit_game": "Quit game",
   "main_server_offline": "Offline",
   "main_server_players": "{count} online",
