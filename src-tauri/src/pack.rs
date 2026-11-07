@@ -141,6 +141,13 @@ async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(S
     .ok_or(crate::tr!("Манифест не содержит ресурс-пак", "Manifest has no resource pack"))?;
 
   let name = entry.path.trim_start_matches(PACK_PREFIX).to_string();
+
+  // The manifest decides the file name; it must stay a single file directly in
+  // resourcepacks/ and never climb out of the game directory.
+  if !crate::common::safe_content_path(&name) || name.contains('/') {
+    return Err(crate::tr!("Некорректное имя ресурс-пака", "Invalid resource pack name").to_string());
+  }
+
   let version: String = entry.hash.chars().take(8).collect();
 
   Ok((
@@ -194,6 +201,10 @@ pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCheckState, String> {
+  let server = server
+    .map(|value| value.trim().to_ascii_lowercase())
+    .filter(|value| crate::commands::valid_server_id(value));
+
   let (name, remote) = resolve_remote_meta(&app, server.as_deref()).await?;
   let target = resources_dir().join(&name);
 
@@ -219,6 +230,14 @@ pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCh
 /// stores local meta and registers the pack as active.
 #[tauri::command]
 pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackMeta, String> {
+  // The player may have quit the game (which raises the stop flag) or cancelled
+  // a launch; a pack update is a new job and must not inherit that.
+  crate::common::reset_cancel();
+
+  let server = server
+    .map(|value| value.trim().to_ascii_lowercase())
+    .filter(|value| crate::commands::valid_server_id(value));
+
   // Replacing the file under a running client is unsafe (Windows locks it and
   // the game keeps the old pack until restart anyway).
   if crate::commands::running_pid().is_some() {

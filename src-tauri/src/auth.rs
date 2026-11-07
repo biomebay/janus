@@ -210,7 +210,11 @@ pub async fn request_join_ticket(server: Option<&str>) -> Result<String, String>
 }
 
 pub fn dash_uuid(id: &str) -> String {
-  if id.len() != 32 {
+  // Only plain hex is sliced: indexing a 32-byte string at byte offsets panics
+  // when the id contains multi-byte characters.
+  let valid = id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit());
+
+  if !valid {
     return id.to_string();
   }
 

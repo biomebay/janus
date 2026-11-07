@@ -158,9 +158,11 @@ fn clamp_ram(ram_mb: u32) -> u32 {
 
 /// Reads the tail of the game log and returns a user-facing reason when the JVM
 /// died on something actionable (out of memory is by far the most common).
-fn detect_launch_failure(log_path: &Path) -> Option<String> {
+fn detect_launch_failure(log_path: &Path, from: u64) -> Option<String> {
   let raw = fs::read(log_path).ok()?;
-  let tail = &raw[raw.len().saturating_sub(16 * 1024)..];
+  let start = usize::try_from(from).unwrap_or(0).min(raw.len());
+  let section = &raw[start..];
+  let tail = &section[section.len().saturating_sub(16 * 1024)..];
   let text = String::from_utf8_lossy(tail);
 
   if text.contains("insufficient memory") || text.contains("paging file is too small") {
@@ -168,6 +170,18 @@ fn detect_launch_failure(log_path: &Path) -> Option<String> {
       crate::tr!(
         "Игре не хватило памяти. Уменьшите RAM для игры в настройках (например, до 2048 МБ) или закройте лишние приложения.",
         "The game ran out of memory. Lower the game RAM in settings (for example to 2048 MB) or close other applications.",
+      )
+      .into(),
+    );
+  }
+
+  if text.contains("UnsupportedClassVersionError")
+    || text.contains("has been compiled by a more recent version")
+  {
+    return Some(
+      crate::tr!(
+        "Игре нужна Java 17 или новее. Укажите подходящий JDK в настройках лаунчера.",
+        "The game needs Java 17 or newer. Set a matching JDK in the launcher settings.",
       )
       .into(),
     );
@@ -198,43 +212,29 @@ struct PidRecord {
 }
 
 fn pid_alive(pid: u32) -> bool {
-  // Runtime branch instead of #[cfg]: both paths are type-checked on every host.
-  if cfg!(windows) {
-    let mut command = std::process::Command::new("tasklist");
-    crate::common::no_console(&mut command);
-    let output = command.args(["/FI", &format!("PID eq {pid}"), "/NH"]).output();
+  let mut system = sysinfo::System::new();
 
-    output
-      .map(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
-      .unwrap_or(false)
-  } else {
-    std::process::Command::new("kill")
-      .arg("-0")
-      .arg(pid.to_string())
-      .status()
-      .map(|status| status.success())
-      .unwrap_or(false)
-  }
+  system.refresh_processes(
+    sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
+    true,
+  );
+
+  system.process(sysinfo::Pid::from_u32(pid)).is_some()
 }
 
 /// Birth time of the process: guards against a recycled PID being mistaken for
 /// the game after a launcher restart.
 fn process_start_token(pid: u32) -> Option<String> {
-  let output = if cfg!(windows) {
-    let script = format!("(Get-Process -Id {pid}).StartTime.ToUniversalTime().ToString('o')");
-    let mut command = std::process::Command::new("powershell");
-    crate::common::no_console(&mut command);
-    command
-      .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-      .output()
-  } else {
-    std::process::Command::new("ps")
-      .args(["-o", "lstart=", "-p", &pid.to_string()])
-      .output()
-  };
+  let mut system = sysinfo::System::new();
 
-  let text = String::from_utf8_lossy(&output.ok()?.stdout).trim().to_string();
-  (!text.is_empty()).then_some(text)
+  system.refresh_processes(
+    sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
+    true,
+  );
+
+  system
+    .process(sysinfo::Pid::from_u32(pid))
+    .map(|process| process.start_time().to_string())
 }
 
 /// Removes the pid file only when it still points at `pid`: a finished game
@@ -341,6 +341,26 @@ pub fn kill_game(app: AppHandle) -> Result<(), String> {
 }
 
 /// Guards against launching the game twice.
+/// Guards the whole download-and-launch pipeline, released when `play_action`
+/// returns (after that the game is tracked by the pid file).
+static LAUNCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct LaunchGuard;
+
+impl Drop for LaunchGuard {
+  fn drop(&mut self) {
+    LAUNCHING.store(false, Ordering::SeqCst);
+  }
+}
+
+fn begin_launch() -> Result<LaunchGuard, String> {
+  if LAUNCHING.swap(true, Ordering::SeqCst) {
+    return Err(crate::tr!("Запуск уже идёт", "A launch is already in progress").into());
+  }
+
+  Ok(LaunchGuard)
+}
+
 fn ensure_single_instance(game_dir: &Path) -> Result<(), String> {
   if let Some(pid) = running_pid() {
     return Err(format!("{} (pid {pid})", crate::tr!("Игра уже запущена", "The game is already running")));
@@ -503,35 +523,41 @@ async fn install_libraries(app: &AppHandle, game_dir: &Path, manifest: &VersionM
   let natives_dir = game_dir.join("natives");
   fs::create_dir_all(&natives_dir).map_err(|e| e.to_string())?;
 
-  let mut jars: Vec<(String, PathBuf)> = Vec::new();
-  let mut natives: Vec<(String, PathBuf, String)> = Vec::new();
+  let mut jars: Vec<(String, PathBuf, Option<String>)> = Vec::new();
+  let mut natives: Vec<(String, PathBuf, String, Option<String>)> = Vec::new();
 
   for library in manifest.libraries.iter().filter(|library| library_allowed(library)) {
     if let Some(artifact) = &library.downloads.artifact {
       if let Some(relative) = artifact_path(library, artifact) {
         let path = game_dir.join("libraries").join(&relative);
-        jars.push((artifact.url.clone(), path));
+        jars.push((artifact.url.clone(), path, artifact.sha1.clone()));
       }
     }
 
     if let Some(native) = native_artifact(library) {
       if let Some(relative) = artifact_path(library, native) {
         let path = game_dir.join("libraries").join(&relative);
-        natives.push((native.url.clone(), path, library.name.clone()));
+        natives.push((native.url.clone(), path, library.name.clone(), native.sha1.clone()));
       }
     }
   }
 
   let total = jars.len() + len_safe(&natives);
 
-  for (index, (url, path)) in jars.iter().enumerate() {
+  for (index, (url, path, sha1)) in jars.iter().enumerate() {
     ensure_not_cancelled()?;
 
+    // An existing jar is only trusted when its hash matches: a truncated
+    // download from an earlier run otherwise stays forever.
     if path.exists() {
-      continue;
+      if sha1.as_deref().map_or(true, |expected| crate::common::verify_sha1(path, expected)) {
+        continue;
+      }
+
+      let _ = fs::remove_file(path);
     }
 
-    download_verified(app, url, path, None, None).await?;
+    download_verified(app, url, path, sha1.as_deref(), None).await?;
     if index % 10 == 0 || index + 1 == jars.len() {
       emit(
         app,
@@ -541,9 +567,19 @@ async fn install_libraries(app: &AppHandle, game_dir: &Path, manifest: &VersionM
     }
   }
 
-  for (url, path, name) in &natives {
+  for (url, path, name, sha1) in &natives {
     ensure_not_cancelled()?;
-    download_verified(app, url, path, None, None).await?;
+
+    if path.exists() {
+      if sha1.as_deref().map_or(true, |expected| crate::common::verify_sha1(path, expected)) {
+        extract_natives(path, &natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
+        continue;
+      }
+
+      let _ = fs::remove_file(path);
+    }
+
+    download_verified(app, url, path, sha1.as_deref(), None).await?;
     extract_natives(path, &natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
   }
 
@@ -858,6 +894,15 @@ async fn sync_content(app: &AppHandle, game_dir: &Path, server: Option<&str>) ->
 async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionManifest) -> Result<(), String> {
   crate::diag::info("stage: assets");
   let index = &manifest.asset_index;
+
+  if !valid_asset_id(&index.id) {
+    return Err(format!(
+      "{}: {}",
+      crate::tr!("Некорректный id индекса ассетов", "Invalid asset index id"),
+      index.id
+    ));
+  }
+
   let index_path = game_dir.join("assets/indexes").join(format!("{}.json", index.id));
 
   let text = with_retry(app, crate::tr!("Индекс ассетов", "Asset index"), || Box::pin(async {
@@ -877,7 +922,17 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
   for object in parsed.objects.values() {
     ensure_not_cancelled()?;
 
-    let (prefix, _hash) = object.hash.split_at(2);
+    // The index comes from Mojang over the network; a malformed hash used to
+    // panic here (panic = abort kills the whole launcher).
+    if !valid_sha1(&object.hash) {
+      return Err(format!(
+        "{}: {}",
+        crate::tr!("Битый индекс ассетов", "Malformed asset index"),
+        object.hash
+      ));
+    }
+
+    let prefix = &object.hash[..2];
     let path = game_dir.join("assets/objects").join(prefix).join(&object.hash);
 
     if path.exists() {
@@ -1007,17 +1062,17 @@ fn launch_game(
     }
   }
 
-  let target = {
+  let (target, hosts_file) = {
     let (hosts, host) = prepare_server_hosts(game_dir, server, ticket)?;
 
     // A wildcard record (`*.play.example`) makes the ticket host resolve on its
     // own; only then is the JVM hosts file omitted, which restores normal DNS
     // for skins and mods.
-    if let Some(path) = hosts {
+    if let Some(path) = &hosts {
       command.arg(format!("-Djdk.net.hosts.file={}", path.display()));
     }
 
-    format!("{host}:25565")
+    (format!("{host}:25565"), hosts)
   };
 
   // These are game arguments and must come after the main class: passing them
@@ -1071,6 +1126,12 @@ fn launch_game(
 
   crate::diag::info(format!("launch cmd: {:?}", masked_args(&command)));
 
+  // Remember where this launch starts in the log: the file is appended to, and
+  // a stale "insufficient memory" line from the previous session must not be
+  // reported for this one.
+  let log_path = game_dir.join("logs").join("game.log");
+  let log_start = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
+
   let mut child = command
     .spawn()
     .map_err(|e| format!("{}: {e}", crate::tr!("Не удалось запустить игру (нужен Java 17+ в PATH)", "Failed to start the game (Java 17+ is required)")))?;
@@ -1091,26 +1152,39 @@ fn launch_game(
     .map_err(|e| e.to_string())?;
   crate::diag::info(format!("game pid={pid}"));
 
+  // The hosts file carries the join ticket in the host name; the JVM has read
+  // it by now, so it must not stay on disk for whoever opens logs/.
+  if let Some(path) = hosts_file {
+    std::thread::spawn(move || {
+      std::thread::sleep(std::time::Duration::from_secs(15));
+      let _ = fs::remove_file(path);
+    });
+  }
+
   let _ = app.emit("game-started", pid);
 
   // Turn the most common startup failures into a readable message instead of a
   // silent "exit status 1".
-  let log_path = game_dir.join("logs").join("game.log");
-
+  //
   // Watch the process for as long as the launcher lives: when the game stops on
   // its own (or from the tray) the UI gets an event, no polling required.
   let app_handle = app.clone();
 
   std::thread::spawn(move || {
-    match child.wait() {
+    let status = child.wait();
+
+    match &status {
       Ok(status) if status.success() => crate::diag::info("game exited normally"),
       Ok(status) => crate::diag::error(format!("game exited with status {status}")),
       Err(error) => crate::diag::error(format!("game wait failed: {error}")),
     }
 
-    if let Some(reason) = detect_launch_failure(&log_path) {
-      crate::diag::error(format!("game failed: {reason}"));
-      let _ = app_handle.emit("game-failed", reason);
+    // A clean exit cannot be explained by a JVM startup error.
+    if !matches!(&status, Ok(status) if status.success()) {
+      if let Some(reason) = detect_launch_failure(&log_path, log_start) {
+        crate::diag::error(format!("game failed: {reason}"));
+        let _ = app_handle.emit("game-failed", reason);
+      }
     }
 
     clear_pid_file(pid);
@@ -1122,10 +1196,24 @@ fn launch_game(
 
 /// Server ids come from the launcher API; keep them to a safe charset because
 /// they end up in a hosts file line.
-fn valid_server_id(value: &str) -> bool {
+pub(crate) fn valid_server_id(value: &str) -> bool {
   !value.is_empty()
     && value.len() <= 32
     && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Asset objects are addressed by their sha1, so anything else is a broken index.
+fn valid_sha1(value: &str) -> bool {
+  value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Asset index ids become file names (`assets/indexes/<id>.json`).
+fn valid_asset_id(value: &str) -> bool {
+  !value.is_empty()
+    && value.len() <= 64
+    && value
+      .chars()
+      .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// Launch arguments with credentials redacted: the access token is valid for a
@@ -1143,7 +1231,10 @@ fn masked_args(command: &std::process::Command) -> Vec<String> {
         return "***".to_string();
       }
 
-      if text == "--accessToken" || text == "--clientToken" {
+      if text == "--accessToken"
+        || text == "--clientToken"
+        || text == "--quickPlayMultiplayer"
+      {
         redact = true;
         return text.to_string();
       }
@@ -1333,6 +1424,10 @@ pub async fn content_overview(app: AppHandle) -> Result<ContentOverview, String>
 
 #[tauri::command]
 pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, server: Option<String>) -> Result<(), String> {
+  // One launch at a time: the pid file appears only after the JVM starts, so a
+  // double click would otherwise run two installers over the same files.
+  let _launch = begin_launch()?;
+
   CANCEL.store(false, Ordering::Relaxed);
   let ram_mb = clamp_ram(ram_mb.unwrap_or(4096).clamp(1024, 16 * 1024));
 

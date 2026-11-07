@@ -26,6 +26,12 @@ pub fn request_cancel() {
   CANCEL.store(true, Ordering::Relaxed);
 }
 
+/// Clears the stop flag for a job that must not inherit an earlier cancel
+/// (an update started after the player quit the game, for example).
+pub fn reset_cancel() {
+  CANCEL.store(false, Ordering::Relaxed);
+}
+
 pub fn cancelled_error() -> String {
   CANCELLED.to_string()
 }
@@ -59,9 +65,29 @@ pub fn api_base() -> &'static str {
   }
 }
 
+/// Host of an absolute https url, without credentials or port.
+fn https_host(url: &str) -> Option<&str> {
+  let rest = url.strip_prefix("https://")?;
+  let host = rest.split(['/', '?', '#']).next()?;
+  // `https://user@host` must not pass as `user@host`, and a bare host must not
+  // swallow the port.
+  let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+  let host = host.split(':').next()?;
+
+  (!host.is_empty()).then_some(host)
+}
+
 /// Requests to our own API/volume must carry the launcher session token.
+///
+/// Compares the host exactly: `https://api.fasberry.fun.attacker.tld` or
+/// `https://volume.fasberry.fun@evil` come from the content manifest and must
+/// never see the bearer token.
 pub fn needs_auth(url: &str) -> bool {
-  url.starts_with(api_base()) || url.starts_with("https://volume.fasberry.fun")
+  let Some(host) = https_host(url) else {
+    return false;
+  };
+
+  host == "volume.fasberry.fun" || Some(host) == https_host(api_base())
 }
 
 pub fn http_client() -> Result<&'static reqwest::Client, String> {
@@ -227,11 +253,46 @@ pub fn resolve_java() -> String {
     }
   }
 
-  java_candidates()
+  let candidates: Vec<PathBuf> = java_candidates()
     .into_iter()
-    .find(|path| path.is_file())
+    .filter(|path| path.is_file())
+    .collect();
+
+  // 1.20.4 needs 17+, and Fabric's bundled loader is happier on 21. A stale
+  // JAVA_HOME pointing at Java 8 otherwise wins silently and the game dies with
+  // UnsupportedClassVersionError.
+  candidates
+    .iter()
+    .find(|path| java_major(path).map_or(false, |major| major >= 17))
+    .or_else(|| candidates.first())
     .map(|path| path.display().to_string())
     .unwrap_or_else(|| "java".to_string())
+}
+
+/// Major version reported by `java -version`, if the binary answers at all.
+pub fn java_major(path: &Path) -> Option<u32> {
+  let mut command = std::process::Command::new(path);
+  no_console(&mut command);
+
+  let output = command.arg("-version").output().ok()?;
+  let text = String::from_utf8_lossy(&output.stderr);
+
+  parse_java_major(&text)
+}
+
+/// `openjdk version "1.8.0_402"` -> 8, `"21.0.1"` -> 21.
+fn parse_java_major(text: &str) -> Option<u32> {
+  let line = text.lines().next()?;
+  let quoted = line.split('"').nth(1)?;
+  let mut parts = quoted.split('.');
+
+  let first = parts.next()?;
+
+  if first == "1" {
+    parts.next()?.parse().ok()
+  } else {
+    first.parse().ok()
+  }
 }
 
 /// Locale saved by the UI; Russian is the default.

@@ -145,10 +145,12 @@ pub fn run() {
 fn prevent_default() -> tauri::plugin::TauriPlugin<tauri::Wry> {
   use tauri_plugin_prevent_default::Flags;
 
-  let mut allowed = Flags::DEV_TOOLS | Flags::CONTEXT_MENU;
+  // These flags stay *enabled*; everything else is blocked. Release builds have
+  // no devtools and no context menu: the inspector could call any command.
+  let mut allowed = Flags::empty();
 
   if cfg!(debug_assertions) {
-    allowed |= Flags::RELOAD;
+    allowed |= Flags::DEV_TOOLS | Flags::RELOAD;
   }
 
   tauri_plugin_prevent_default::Builder::new()
