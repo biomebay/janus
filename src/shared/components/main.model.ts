@@ -187,6 +187,19 @@ export const $prefetch = atom(null, "prefetch").pipe(
     }, `${name}.progress`),
 
     start: reatomAsync(async (ctx, server?: string) => {
+      // Show the pending state on the list item immediately; the Rust command
+      // only reports progress after resolving the server.
+      if (server) {
+        const states = ctx.get($prefetch.states)
+
+        if (!states[server]?.running && !states[server]?.ready) {
+          $prefetch.states(ctx, {
+            ...states,
+            [server]: { server, minecraft: null, running: true, ready: false, error: null },
+          })
+        }
+      }
+
       // The watchdog covers an IPC reply that never arrives.
       setTimeout(() => watchPrefetch(ctx), 3000)
 
