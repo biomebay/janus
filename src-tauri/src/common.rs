@@ -65,6 +65,15 @@ pub fn api_base() -> &'static str {
   }
 }
 
+/// Public object-storage origin (`FASBERRY_VOLUME_URL` at build time).
+pub fn volume_base() -> &'static str {
+  if VOLUME_BASE_OVERRIDE.is_empty() {
+    "https://volume.fasberry.fun"
+  } else {
+    VOLUME_BASE_OVERRIDE
+  }
+}
+
 /// Host of an absolute https url, without credentials or port.
 fn https_host(url: &str) -> Option<&str> {
   let rest = url.strip_prefix("https://")?;
@@ -87,7 +96,7 @@ pub fn needs_auth(url: &str) -> bool {
     return false;
   };
 
-  host == "volume.fasberry.fun" || Some(host) == https_host(api_base())
+  Some(host) == https_host(volume_base()) || Some(host) == https_host(api_base())
 }
 
 pub fn http_client() -> Result<&'static reqwest::Client, String> {

@@ -4,7 +4,7 @@ use crate::mojang::{
 };
 use crate::pack::{content_manifest_url, ensure_pack_enabled};
 use crate::retry::{download_verified, emit, with_retry};
-use crate::runtime::{legacy, LoaderProfile, RuntimeDescriptor, RuntimePaths, VersionIndex};
+use crate::runtime::{LoaderProfile, RuntimeDescriptor, RuntimePaths, VersionIndex};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,23 +44,6 @@ const AUTHLIB_VERSION: &str = "1.2.8";
 const AUTHLIB_SHA1: &str = "0e0e66d8a4f91a26f33b9c09f5cdffce4a11f0b8";
 const AUTHLIB_URL: &str =
   "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
-
-/// Fallback when the Fabric meta endpoint is unreachable for the legacy
-/// 1.20.4 runtime: the minimal set that makes Knot start on Java 21+ (Mixin
-/// 0.8.5 from loader 0.15.x cannot). Other versions fail loudly instead.
-const FABRIC_FALLBACK: [(&str, &str); 11] = [
-  ("net/fabricmc/fabric-loader/0.16.14/fabric-loader-0.16.14.jar", "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.16.14/fabric-loader-0.16.14.jar"),
-  ("net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar", "https://maven.fabricmc.net/net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar"),
-  ("net/fabricmc/intermediary/1.20.4/intermediary-1.20.4.jar", "https://maven.fabricmc.net/net/fabricmc/intermediary/1.20.4/intermediary-1.20.4.jar"),
-  ("org/ow2/asm/asm/9.7.1/asm-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"),
-  ("org/ow2/asm/asm-analysis/9.7.1/asm-analysis-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm-analysis/9.7.1/asm-analysis-9.7.1.jar"),
-  ("org/ow2/asm/asm-commons/9.7.1/asm-commons-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm-commons/9.7.1/asm-commons-9.7.1.jar"),
-  ("org/ow2/asm/asm-tree/9.7.1/asm-tree-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm-tree/9.7.1/asm-tree-9.7.1.jar"),
-  ("org/ow2/asm/asm-util/9.7.1/asm-util-9.7.1.jar", "https://maven.fabricmc.net/org/ow2/asm/asm-util/9.7.1/asm-util-9.7.1.jar"),
-  ("net/fabricmc/tiny-mappings-parser/0.3.0+build.17/tiny-mappings-parser-0.3.0+build.17.jar", "https://maven.fabricmc.net/net/fabricmc/tiny-mappings-parser/0.3.0+build.17/tiny-mappings-parser-0.3.0+build.17.jar"),
-  ("net/fabricmc/tiny-remapper/0.10.4/tiny-remapper-0.10.4.jar", "https://maven.fabricmc.net/net/fabricmc/tiny-remapper/0.10.4/tiny-remapper-0.10.4.jar"),
-  ("net/fabricmc/access-widener/2.1.3/access-widener-2.1.3.jar", "https://maven.fabricmc.net/net/fabricmc/access-widener/2.1.3/access-widener-2.1.3.jar"),
-];
 
 #[derive(Serialize, Deserialize)]
 struct CatalogEnvelope {
@@ -649,19 +632,6 @@ async fn install_loader(
 
       let profile = match fetched {
         Ok(profile) => profile,
-        Err(error) if *runtime == legacy() => {
-          crate::diag::warn(format!("loader meta unavailable ({error}), using pinned versions"));
-          LoaderProfile {
-            main_class: "net.fabricmc.loader.impl.launch.knot.KnotClient".to_string(),
-            libraries: FABRIC_FALLBACK
-              .iter()
-              .map(|(path, _url)| crate::runtime::LoaderLibrary {
-                name: pinned_library_name(path),
-                url: Some("https://maven.fabricmc.net/".to_string()),
-              })
-              .collect(),
-          }
-        }
         Err(error) => return Err(error),
       };
 
@@ -691,23 +661,6 @@ async fn install_loader(
   }
 
   Ok(Some(profile))
-}
-
-/// Pinned fallback entries are stored as maven paths; the profile wants
-/// `group:artifact:version`, which is the path with slashes and the version
-/// file turned back into coordinates.
-fn pinned_library_name(path: &str) -> String {
-  let parts: Vec<&str> = path.split('/').collect();
-
-  if parts.len() < 4 {
-    return path.replace('/', ":");
-  }
-
-  let group = parts[..parts.len() - 3].join(".");
-  let artifact = parts[parts.len() - 3];
-  let version = parts[parts.len() - 2];
-
-  format!("{group}:{artifact}:{version}")
 }
 
 /// `authlib-injector` is a JVM agent, not a library: the game loads it with
@@ -1129,14 +1082,27 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
 
   let index_path = game_dir.join("assets/indexes").join(format!("{}.json", index.id));
 
-  let text = with_retry(app, crate::tr!("Индекс ассетов", "Asset index"), || Box::pin(async {
-    let response = crate::common::http_get(&index.url).await?;
-    response.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
-  }))
-  .await?;
+  // The index is immutable per version; a cached file with the manifest hash is
+  // reused instead of downloading it on every launch.
+  let cached = index_path.is_file()
+    && index
+      .sha1
+      .as_deref()
+      .map_or(true, |expected| crate::common::verify_sha1(&index_path, expected));
 
-  fs::create_dir_all(index_path.parent().unwrap()).map_err(|e| e.to_string())?;
-  fs::write(&index_path, &text).map_err(|e| e.to_string())?;
+  let text = if cached {
+    fs::read_to_string(&index_path).map_err(|e| e.to_string())?
+  } else {
+    let text = with_retry(app, crate::tr!("Индекс ассетов", "Asset index"), || Box::pin(async {
+      let response = crate::common::http_get(&index.url).await?;
+      response.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
+    }))
+    .await?;
+
+    fs::create_dir_all(index_path.parent().unwrap()).map_err(|e| e.to_string())?;
+    fs::write(&index_path, &text).map_err(|e| e.to_string())?;
+    text
+  };
 
   let parsed: AssetIndexFile = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", crate::tr!("Индекс ассетов", "Asset index")))?;
   let total = parsed.objects.len().max(1);
@@ -1977,30 +1943,19 @@ struct PlayTarget {
 /// Resolves the server id and its runtime in one catalog read.
 ///
 /// `requested = None` means "the network default": that is what a click on Play
-/// right after login sends. The API is the source of truth; only an unreachable
-/// catalog falls back to the legacy 1.20.4 stack.
+/// right after login sends. The API is the only source of truth; a missing
+/// catalog is an error, not a silent fallback to another client version.
 async fn resolve_target(
   app: &AppHandle,
   game_dir: &Path,
   requested: Option<&str>,
 ) -> Result<PlayTarget, String> {
   let Some(catalog) = fetch_catalog(app, game_dir).await else {
-    return match requested {
-      Some(server) => {
-        crate::diag::warn("catalog unavailable, installing the legacy 1.20.4 runtime");
-        Ok(PlayTarget {
-          server: server.to_string(),
-          runtime: legacy(),
-          pack: None,
-          client_mod: "required".to_string(),
-        })
-      }
-      None => Err(crate::tr!(
-        "Каталог серверов недоступен, не удалось выбрать сервер по умолчанию",
-        "The server catalog is unavailable, cannot pick the default server"
-      )
-      .to_string()),
-    };
+    return Err(crate::tr!(
+      "Каталог серверов недоступен, проверьте сеть",
+      "The server catalog is unavailable, check the network"
+    )
+    .to_string());
   };
 
   let server = match requested {
@@ -2027,7 +1982,15 @@ async fn resolve_target(
 
   let runtime = match entry.and_then(|entry| entry.runtime.clone()) {
     Some(runtime) => runtime.normalized()?,
-    None => legacy(),
+    None => {
+      return Err(format!(
+        "{}: {server}",
+        crate::tr!(
+          "Для сервера не настроен клиентский рантайм",
+          "The server has no client runtime configured"
+        )
+      ))
+    }
   };
   let pack = entry.and_then(|entry| entry.content.as_ref()).and_then(|content| content.pack.clone());
   let client_mod = entry
@@ -2407,6 +2370,7 @@ mod tests {
       asset_index: crate::mojang::AssetIndexRef {
         id: "12".to_string(),
         url: "https://example.invalid/index.json".to_string(),
+        sha1: None,
       },
     }
   }

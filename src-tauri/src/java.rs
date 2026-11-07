@@ -15,7 +15,9 @@ use tauri::AppHandle;
 const ADOPTIUM_API: &str = "https://api.adoptium.net/v3/assets/latest";
 /// Self-hosted JREs win over GitHub: the Adoptium release CDN is slow for some
 /// players, while the content bucket is already used for every other download.
-const JRE_INDEX: &str = "https://volume.fasberry.fun/static/resourcepack/java/index.json";
+fn jre_index_url() -> String {
+  format!("{}/static/resourcepack/java/index.json", crate::common::volume_base())
+}
 
 #[derive(Debug, Deserialize)]
 struct AdoptiumAsset {
@@ -55,7 +57,7 @@ fn host_key() -> String {
 }
 
 async fn hosted_jre(major: u32) -> Option<HostedJre> {
-  let response = crate::common::http_get(JRE_INDEX).await.ok()?;
+  let response = crate::common::http_get(&jre_index_url()).await.ok()?;
   let index: HostedIndex = response.error_for_status().ok()?.json().await.ok()?;
 
   index.get(&major.to_string())?.get(&host_key()).cloned()

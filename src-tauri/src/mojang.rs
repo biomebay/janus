@@ -19,8 +19,8 @@ pub struct Downloads {
 pub struct AssetIndexRef {
   pub id: String,
   pub url: String,
-  // Unused: the launcher never verifies the asset index hash, only its objects.
-  // pub sha1: Option<String>,
+  #[serde(default)]
+  pub sha1: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]

@@ -8,17 +8,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Client used when the API does not serve a runtime catalog yet. Kept in one
-/// place so a later phase can delete it together with the legacy fallback.
-pub fn legacy() -> RuntimeDescriptor {
-  RuntimeDescriptor {
-    minecraft: "1.20.4".to_string(),
-    loader: "fabric".to_string(),
-    loader_version: Some("0.16.14".to_string()),
-    java_major: 21,
-  }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeDescriptor {
@@ -167,7 +156,7 @@ pub struct VersionIndexEntry {
 
 #[cfg(test)]
 mod tests {
-  use super::{legacy, RuntimeDescriptor, RuntimePaths};
+  use super::{RuntimeDescriptor, RuntimePaths};
   use std::path::Path;
 
   #[test]
@@ -208,7 +197,14 @@ mod tests {
     };
 
     assert!(traversal.normalized().is_err());
-    assert!(!legacy().normalized().unwrap().key().contains(".."));
+    let descriptor = RuntimeDescriptor {
+      minecraft: "1.20.4".to_string(),
+      loader: "fabric".to_string(),
+      loader_version: Some("0.16.14".to_string()),
+      java_major: 21,
+    };
+
+    assert!(!descriptor.normalized().unwrap().key().contains(".."));
   }
 
   #[test]
