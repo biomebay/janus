@@ -26,6 +26,7 @@
   "main_install": "Install",
   "main_update": "Update",
   "main_loading": "Loading...",
+  "main_preparing": "Preparing…",
   "main_exit_game": "Quit game",
   "main_server_offline": "Offline",
   "main_server_players": "{count} online",
@@ -111,5 +112,6 @@
   "update_restart": "Restart",
   "update_failed": "Update failed: {error}",
   "api_unreachable": "API unavailable: {error}",
-  "toast_download_stopping": "Stopping…"
+  "toast_download_stopping": "Stopping…",
+  "toast_prefetch_failed": "Could not prepare the client: {error}"
 }

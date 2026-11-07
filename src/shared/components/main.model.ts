@@ -11,6 +11,9 @@ import { $settings } from "./settings.model"
 /** Rust returns this marker when the player stopped the launch themselves. */
 export const CANCEL_MARKER = "__fasberry_cancelled__"
 
+/** Last explicitly selected server, restored on the next launcher start. */
+const REMEMBERED_SERVER_KEY = "server"
+
 export const isCancelled = (error: unknown) => String(error).includes(CANCEL_MARKER)
 
 export type ProgressPayload = {
@@ -74,6 +77,62 @@ export const applyProgress = action((ctx, {
   $dwnld.total(ctx, total ?? null)
   $dwnld.bytesPerSecond(ctx, bytesPerSecond ?? null)
 }, "$dwnld.applyProgress")
+
+export type PrefetchState = {
+  server: string | null,
+  minecraft: string | null,
+  running: boolean,
+  ready: boolean,
+  error: string | null,
+}
+
+export type PrefetchProgressPayload = {
+  message: string,
+  percentage: number,
+}
+
+/**
+ * Background install of the default server. The Play button stays disabled
+ * until it finishes so a fresh install launches lobby instead of waiting on a
+ * cold download. A failed prefetch unlocks Play anyway: the launch retries and
+ * shows the real error.
+ */
+export const $prefetch = atom(null, "prefetch").pipe(
+  withAssign((_, name) => ({
+    server: atom<string | null>(null, `${name}.server`),
+    running: atom(false, `${name}.running`),
+    ready: atom(false, `${name}.ready`),
+    error: atom<string | null>(null, `${name}.error`),
+    msg: atom("", `${name}.msg`),
+    percent: atom(0, `${name}.percent`),
+    apply: action((ctx, state: PrefetchState) => {
+      $prefetch.server(ctx, state.server)
+      $prefetch.running(ctx, Boolean(state.running))
+      $prefetch.ready(ctx, Boolean(state.ready))
+      $prefetch.error(ctx, state.error ? String(state.error) : null)
+      if (state.ready) $prefetch.percent(ctx, 100)
+    }, `${name}.apply`),
+    progress: action((ctx, payload: PrefetchProgressPayload) => {
+      $prefetch.msg(ctx, payload.message)
+      $prefetch.percent(ctx, payload.percentage)
+    }, `${name}.progress`),
+    start: reatomAsync(async (ctx) => {
+      const state = await ctx.schedule(() => invoke<PrefetchState>("prefetch"))
+      $prefetch.apply(ctx, state)
+      // Bundle labels ("Установить"/"Играть") must reflect the fresh install.
+      $content.check(ctx)
+      return state
+    }, `${name}.start`).pipe(
+      withStatusesAtom(),
+    ),
+  }))
+)
+
+$prefetch.start.onReject.onCall((ctx, error) => {
+  $prefetch.running(ctx, false)
+  $prefetch.error(ctx, String(error))
+  toast.error(m.toast_prefetch_failed({ error: String(error) }))
+})
 
 export const startPlay = reatomAsync(async (ctx) => {
   const nickname = localStorage.getItem("nickname") ?? "Player"
@@ -199,6 +258,7 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
 
           if (raw[shortName]?.available) {
             target(ctx, shortName);
+            localStorage.setItem(REMEMBERED_SERVER_KEY, shortName);
           }
         }, `${name}.select`)
       }))
@@ -252,8 +312,29 @@ export const $content = atom(null, "content").pipe(
 )
 
 /**
+ * The network default: the server the API marks with `default` (lobby), with
+ * a locally derived fallback for an older API or an empty flag.
+ */
+export const $defaultServer = atom((ctx) => {
+  const data = ctx.spy($serverStatus.fetch.dataAtom)
+
+  return data?.servers ? defaultServerOf(data.servers) : null
+}, "defaultServer")
+
+export function defaultServerOf(
+  servers: Record<string, StatusPayload>,
+): string | null {
+  const entries = Object.entries(servers)
+  const explicit = entries.find(([, server]) => server.default === true)?.[0]
+  if (explicit) return explicit
+  if (servers.lobby) return "lobby"
+  return entries.find(([, server]) => server.available)?.[0] ?? null
+}
+
+/**
  * Server the game joins: the explicit choice while it is online, otherwise the
- * first available one. `null` lets the proxy pick its own default.
+ * network default, otherwise the first available one. `null` lets the backend
+ * resolve the catalog default.
  */
 export const $playTarget = atom((ctx) => {
   const data = ctx.spy($serverStatus.fetch.dataAtom)
@@ -261,6 +342,9 @@ export const $playTarget = atom((ctx) => {
 
   if (!data?.servers) return null
   if (selected && data.servers[selected]?.available) return selected
+
+  const fallback = defaultServerOf(data.servers)
+  if (fallback && data.servers[fallback]?.available) return fallback
 
   const first = Object.entries(data.servers).find(([, server]) => server.available)
   return first?.[0] ?? null
@@ -272,9 +356,16 @@ $serverStatus.fetch.onFulfill.onCall((ctx, res) => {
   // Keep the player's choice; only fall back when it is gone or offline.
   if (current && res.servers[current]?.available) return
 
-  const first = Object.entries(res.servers).find(([, server]) => server.available)?.[0]
+  // Restore the last explicit choice across restarts, then the network default,
+  // then any online server.
+  const remembered = localStorage.getItem(REMEMBERED_SERVER_KEY)
+  const next =
+    (remembered && res.servers[remembered]?.available ? remembered : null) ??
+    defaultServerOf(res.servers) ??
+    Object.entries(res.servers).find(([, server]) => server.available)?.[0] ??
+    null
 
-  $serverStatus.selected(ctx, first ?? null)
+  $serverStatus.selected(ctx, next)
 })
 
 $serverStatus.fetch.onFulfill.onCall((ctx) => {

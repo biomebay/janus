@@ -1,7 +1,7 @@
 import { onCleanup, onMount, Show, type ParentComponent } from 'solid-js';
 import { listen } from '@tauri-apps/api/event';
 import { useCtx } from '@reatom/npm-solid-js';
-import { applyProgress, type ProgressPayload } from './main.model';
+import { applyProgress, $prefetch, type PrefetchProgressPayload, type ProgressPayload } from './main.model';
 import { AppHeader } from './header';
 import { $appearance } from './appearance.model';
 import { $appState } from '../app.model';
@@ -42,13 +42,24 @@ export const Wrapper: ParentComponent = (props) => {
   onMount(() => {
     let unlisten: (() => void) | undefined;
 
+    let unlistenPrefetch: (() => void) | undefined;
+
     listen<ProgressPayload>('download-progress', (event) => applyProgress(ctx, event.payload))
       .then((off) => {
         unlisten = off;
       })
       .catch(() => {});
 
-    onCleanup(() => unlisten?.());
+    listen<PrefetchProgressPayload>('prefetch-progress', (event) => $prefetch.progress(ctx, event.payload))
+      .then((off) => {
+        unlistenPrefetch = off;
+      })
+      .catch(() => {});
+
+    onCleanup(() => {
+      unlisten?.();
+      unlistenPrefetch?.();
+    });
   });
 
   return (

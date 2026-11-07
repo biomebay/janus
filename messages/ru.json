@@ -26,6 +26,7 @@
   "main_install": "Установить",
   "main_update": "Обновить",
   "main_loading": "Загрузка...",
+  "main_preparing": "Подготовка…",
   "main_exit_game": "Выйти из игры",
   "main_server_offline": "Недоступен",
   "main_server_players": "{count} в игре",
@@ -111,5 +112,6 @@
   "update_restart": "Перезапустить",
   "update_failed": "Не удалось обновить: {error}",
   "api_unreachable": "Нет связи с API: {error}",
-  "toast_download_stopping": "Останавливаем…"
+  "toast_download_stopping": "Останавливаем…",
+  "toast_prefetch_failed": "Не удалось подготовить клиент: {error}"
 }

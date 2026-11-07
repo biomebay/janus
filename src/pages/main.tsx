@@ -1,6 +1,6 @@
 import { Icon } from "../shared/ui/icon";
 import {
-  cancelPlay, $dwnld, $content, $game, $playTarget, $selectedServer, $serverStatus,
+  cancelPlay, $dwnld, $content, $game, $playTarget, $prefetch, $selectedServer, $serverStatus,
   startPlay, StatusPayload
 } from "../shared/components/main.model";
 import { $pack, $packState, $packUpdating } from "../shared/components/pack.model";
@@ -127,9 +127,18 @@ const PlayButton = () => {
   const ctx = useCtx()
   const isDownloading = useAtomAccessor($dwnld.isActive)
   const contentState = useAtomAccessor($content.state)
+  const prefetchRunning = useAtomAccessor($prefetch.running)
+  const prefetchReady = useAtomAccessor($prefetch.ready)
+  const prefetchError = useAtomAccessor($prefetch.error)
+  const prefetchMsg = useAtomAccessor($prefetch.msg)
+
+  // Play stays locked until the default server is installed. A failed prefetch
+  // unlocks it: the launch retries and surfaces the real error.
+  const preparing = () => !prefetchReady() && !prefetchError()
 
   const label = () => {
     if (isDownloading()) return m.main_loading()
+    if (preparing() || prefetchRunning()) return m.main_preparing()
 
     switch (contentState()) {
       case "missing":
@@ -145,10 +154,11 @@ const PlayButton = () => {
     <Button
       onClick={() => startPlay(ctx)}
       variant="success"
-      disabled={isDownloading()}
+      disabled={isDownloading() || preparing()}
+      title={prefetchRunning() ? prefetchMsg() : undefined}
       class="w-60"
     >
-      <Show when={isDownloading()}>
+      <Show when={isDownloading() || preparing()}>
         <Icon name="sprite:loader-2" class="w-5 h-5 animate-spin duration-200" />
       </Show>
       <p class="text-xl text-white font-semibold uppercase">

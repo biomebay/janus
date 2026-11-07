@@ -1682,36 +1682,189 @@ async fn fetch_catalog(_app: &AppHandle, game_dir: &Path) -> Option<Catalog> {
   }
 }
 
-/// Descriptor of the client to install for `server`.
+fn catalog_default(catalog: &Catalog) -> Option<String> {
+  catalog
+    .default_server
+    .clone()
+    .filter(|server| catalog.servers.contains_key(server))
+    .or_else(|| {
+      // A default that disappeared must not brick Play: use any listed server,
+      // preferring lobby when the API did not mark one.
+      catalog
+        .servers
+        .keys()
+        .find(|server| server.as_str() == "lobby")
+        .cloned()
+        .or_else(|| catalog.servers.keys().next().cloned())
+    })
+}
+
+fn no_catalog_servers() -> String {
+  crate::tr!("В каталоге нет доступных серверов", "The catalog has no servers").to_string()
+}
+
+/// Server and client the launch will use.
+struct PlayTarget {
+  server: String,
+  runtime: RuntimeDescriptor,
+}
+
+/// Resolves the server id and its runtime in one catalog read.
 ///
-/// The API is the source of truth. Until the catalog endpoint is deployed the
-/// launcher falls back to the legacy 1.20.4 stack, but only when the catalog is
-/// unreachable, never when it explicitly lists the server with another runtime.
-async fn resolve_runtime(
+/// `requested = None` means "the network default": that is what a click on Play
+/// right after login sends. The API is the source of truth; only an unreachable
+/// catalog falls back to the legacy 1.20.4 stack.
+async fn resolve_target(
   app: &AppHandle,
   game_dir: &Path,
-  server: Option<&str>,
-) -> Result<RuntimeDescriptor, String> {
-  let Some(server) = server else {
-    return Ok(legacy());
-  };
-
+  requested: Option<&str>,
+) -> Result<PlayTarget, String> {
   let Some(catalog) = fetch_catalog(app, game_dir).await else {
-    crate::diag::warn("catalog unavailable, installing the legacy 1.20.4 runtime");
-    return Ok(legacy());
+    return match requested {
+      Some(server) => {
+        crate::diag::warn("catalog unavailable, installing the legacy 1.20.4 runtime");
+        Ok(PlayTarget { server: server.to_string(), runtime: legacy() })
+      }
+      None => Err(crate::tr!(
+        "Каталог серверов недоступен, не удалось выбрать сервер по умолчанию",
+        "The server catalog is unavailable, cannot pick the default server"
+      )
+      .to_string()),
+    };
   };
 
-  let entry = catalog.servers.get(server).ok_or_else(|| {
-    format!(
-      "{}: {server}",
-      crate::tr!("Сервер отсутствует в каталоге", "Server is not in the catalog")
-    )
-  })?;
+  let server = match requested {
+    Some(server) if catalog.servers.contains_key(server) => server.to_string(),
+    Some(server) => {
+      // The list in the UI can be stale for a moment after a server is
+      // removed; fall back to the default instead of failing the launch.
+      crate::diag::warn(format!("requested server {server} is not in the catalog, using the default"));
+      catalog_default(&catalog).ok_or_else(no_catalog_servers)?
+    }
+    None => catalog_default(&catalog).ok_or_else(no_catalog_servers)?,
+  };
 
-  match &entry.runtime {
-    Some(runtime) => runtime.normalized(),
-    None => Ok(legacy()),
+  let runtime = match catalog.servers.get(&server).and_then(|entry| entry.runtime.clone()) {
+    Some(runtime) => runtime.normalized()?,
+    None => legacy(),
+  };
+
+  Ok(PlayTarget { server, runtime })
+}
+
+/// Serializes installs: a background prefetch and a Play click can overlap.
+fn install_lock() -> &'static tokio::sync::Mutex<()> {
+  static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+  LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Background install of the default server, so the first Play click is instant.
+#[derive(Clone, Default, serde::Serialize)]
+pub struct PrefetchState {
+  server: Option<String>,
+  minecraft: Option<String>,
+  running: bool,
+  ready: bool,
+  error: Option<String>,
+}
+
+static PREFETCH: std::sync::Mutex<Option<PrefetchState>> = std::sync::Mutex::new(None);
+
+fn prefetch_state() -> Option<PrefetchState> {
+  PREFETCH.lock().ok().and_then(|state| state.clone())
+}
+
+fn set_prefetch(state: PrefetchState) {
+  if let Ok(mut slot) = PREFETCH.lock() {
+    *slot = Some(state);
   }
+}
+
+#[tauri::command]
+pub fn prefetch_status() -> Option<PrefetchState> {
+  prefetch_state()
+}
+
+#[derive(Clone, serde::Serialize)]
+struct PrefetchProgress {
+  message: String,
+  percentage: f64,
+}
+
+fn emit_prefetch(app: &AppHandle, message: impl Into<String>, percentage: f64) {
+  let _ = app.emit("prefetch-progress", PrefetchProgress { message: message.into(), percentage });
+}
+
+/// Installs the default server's client, content and pack in the background.
+#[tauri::command]
+pub async fn prefetch(app: AppHandle) -> Result<PrefetchState, String> {
+  if let Some(state) = prefetch_state() {
+    if state.running {
+      return Ok(state);
+    }
+  }
+
+  let game_dir = get_game_dir();
+  let _ = fs::create_dir_all(&game_dir);
+
+  set_prefetch(PrefetchState { running: true, ..Default::default() });
+
+  let result = prefetch_default(&app, &game_dir).await;
+
+  let state = match result {
+    Ok((server, runtime)) => PrefetchState {
+      server: Some(server),
+      minecraft: Some(runtime.minecraft),
+      running: false,
+      ready: true,
+      error: None,
+    },
+    Err(error) => {
+      crate::diag::warn(format!("prefetch failed: {error}"));
+      let previous = prefetch_state().unwrap_or_default();
+      PrefetchState { running: false, ready: false, error: Some(error.clone()), ..previous }
+    }
+  };
+
+  set_prefetch(state.clone());
+
+  match &state.error {
+    None => {
+      let _ = app.emit("prefetch-done", state.clone());
+      Ok(state)
+    }
+    Some(error) => {
+      let _ = app.emit("prefetch-error", error.clone());
+      Err(error.clone())
+    }
+  }
+}
+
+async fn prefetch_default(
+  app: &AppHandle,
+  game_dir: &Path,
+) -> Result<(String, RuntimeDescriptor), String> {
+  let target = resolve_target(app, game_dir, None).await?;
+  let paths = RuntimePaths::new(game_dir, &target.runtime);
+
+  let _install = install_lock().lock().await;
+
+  emit_prefetch(app, format!("{}: {}", crate::tr!("Клиент", "Client"), target.runtime.minecraft), 5.0);
+  let manifest = install_client(app, game_dir, &target.runtime, &paths).await?;
+  install_loader(app, game_dir, &target.runtime, &paths).await?;
+  install_libraries(app, game_dir, &manifest, &paths).await?;
+
+  emit_prefetch(app, crate::tr!("Проверка файлов…", "Checking files…"), 50.0);
+  sync_content(app, game_dir, Some(&target.server)).await?;
+  install_assets(app, game_dir, &manifest).await?;
+
+  emit_prefetch(app, crate::tr!("Ресурс-пак…", "Resource pack…"), 90.0);
+  ensure_pack_enabled(Some(&target.server))
+    .map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
+
+  emit_prefetch(app, crate::tr!("Готово", "Ready"), 100.0);
+
+  Ok((target.server, target.runtime))
 }
 
 async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&str>) -> Result<(), String> {
@@ -1721,24 +1874,35 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   emit(app, crate::tr!("Подготовка…", "Preparing…"), 0.0);
   fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
 
-  let runtime = resolve_runtime(app, &game_dir, server).await?;
-  let paths = RuntimePaths::new(&game_dir, &runtime);
+  let target = resolve_target(app, &game_dir, server).await?;
+  let runtime = &target.runtime;
+  let server = Some(target.server.as_str());
+  let paths = RuntimePaths::new(&game_dir, runtime);
+
   crate::diag::info(format!(
-    "runtime: {} ({}, java {})",
+    "play: server={} runtime={} ({}, java {})",
+    target.server,
     runtime.key(),
     runtime.loader,
     runtime.java_major
   ));
   emit(app, format!("{} {}", crate::tr!("Клиент", "Client"), runtime.minecraft), 1.0);
 
-  let manifest = install_client(app, &game_dir, &runtime, &paths).await?;
-  let loader = install_loader(app, &game_dir, &runtime, &paths).await?;
-  install_libraries(app, &game_dir, &manifest, &paths).await?;
-  sync_content(app, &game_dir, server).await?;
-  install_assets(app, &game_dir, &manifest).await?;
+  // The background prefetch may still be writing the same files.
+  let (manifest, loader) = {
+    let _install = install_lock().lock().await;
 
-  emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
-  ensure_pack_enabled(server).map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
+    let manifest = install_client(app, &game_dir, runtime, &paths).await?;
+    let loader = install_loader(app, &game_dir, runtime, &paths).await?;
+    install_libraries(app, &game_dir, &manifest, &paths).await?;
+    sync_content(app, &game_dir, server).await?;
+    install_assets(app, &game_dir, &manifest).await?;
+
+    emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
+    ensure_pack_enabled(server).map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
+
+    (manifest, loader)
+  };
 
   let authlib = install_authlib(app, &game_dir).await?;
 
@@ -1767,7 +1931,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
 #[cfg(test)]
 mod tests {
-  use super::{api_host_from, build_classpath, masked_args, ticket_host, valid_ticket};
+  use super::{api_host_from, build_classpath, catalog_default, masked_args, ticket_host, valid_ticket, Catalog, CatalogServer};
   use crate::auth::dash_uuid;
   use crate::mojang::{Artifact, Downloads, Library, LibraryDownloads, VersionManifest};
   use crate::runtime::{RuntimeDescriptor, RuntimePaths};
@@ -1815,6 +1979,29 @@ mod tests {
       rules: Vec::new(),
       natives: Default::default(),
     }
+  }
+
+  fn catalog(default_server: Option<&str>, servers: &[&str]) -> Catalog {
+    Catalog {
+      default_server: default_server.map(str::to_string),
+      servers: servers
+        .iter()
+        .map(|server| {
+          (
+            (*server).to_string(),
+            CatalogServer { runtime: None, available: true, excluded: false },
+          )
+        })
+        .collect(),
+    }
+  }
+
+  #[test]
+  fn catalog_default_falls_back_when_the_flag_is_missing_or_stale() {
+    assert_eq!(catalog_default(&catalog(Some("lobby"), &["lobby", "bisquite"])).as_deref(), Some("lobby"));
+    assert_eq!(catalog_default(&catalog(Some("gone"), &["lobby", "bisquite"])).as_deref(), Some("lobby"));
+    assert_eq!(catalog_default(&catalog(None, &["lobby", "bisquite"])).as_deref(), Some("lobby"));
+    assert_eq!(catalog_default(&catalog(None, &[])), None);
   }
 
   #[test]

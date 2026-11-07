@@ -1,7 +1,7 @@
 import { action, atom, type Ctx } from "@reatom/core";
 import { withAssign } from "@reatom/primitives";
 import { $news } from "./components/news.model";
-import { $playTarget, $serverStatus } from "./components/main.model";
+import { $playTarget, $prefetch, $serverStatus } from "./components/main.model";
 import { $pack } from "./components/pack.model";
 import { getVersion } from '@tauri-apps/api/app';
 import { $appearance, type BackgroundImage } from "./components/appearance.model";
@@ -57,6 +57,9 @@ export const $app = atom(null, "app").pipe(
       $serverStatus.fetch(ctx)
       $news.fetch(ctx)
       $pack.check(ctx)
+      // Warm the default server so the first Play click does not wait for a
+      // cold client install.
+      $prefetch.start(ctx)
     }, `${name}.initFirstQueries`),
     init: action((ctx) => {
       $app.initAppInfo(ctx)

@@ -116,6 +116,8 @@ pub fn run() {
       auth::auth_change_password,
       auth::auth_logout,
       commands::play_action,
+      commands::prefetch,
+      commands::prefetch_status,
       commands::content_overview,
       commands::game_status,
       commands::kill_game,
