@@ -6,6 +6,7 @@ mod i18n;
 mod mojang;
 mod pack;
 mod retry;
+mod runtime;
 mod settings;
 mod update;
 

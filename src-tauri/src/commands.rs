@@ -4,6 +4,7 @@ use crate::mojang::{
 };
 use crate::pack::{content_manifest_url, ensure_pack_enabled};
 use crate::retry::{download_verified, emit, with_retry};
+use crate::runtime::{legacy, LoaderProfile, RuntimeDescriptor, RuntimePaths, VersionIndex};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,10 +33,10 @@ fn proxy_host() -> &'static str {
     crate::common::PROXY_HOST_OVERRIDE
   }
 }
-const VERSION_MANIFEST_URL: &str =
-  "https://piston-meta.mojang.com/v1/packages/91051d2d92c4c1329856da14d1371705af0e7f0f/1.20.4.json";
-
-const FABRIC_LOADER_VERSION: &str = "0.16.14";
+/// Mojang's version index: a stable list of every client id with its own
+/// per-version document. The launcher never hardcodes a client version.
+const VERSION_INDEX_URL: &str =
+  "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
 /// Client-side Yggdrasil agent: it points the game at our auth server and keeps
 /// the session server (the proxy) talking to us instead of Mojang.
@@ -44,8 +45,9 @@ const AUTHLIB_SHA1: &str = "0e0e66d8a4f91a26f33b9c09f5cdffce4a11f0b8";
 const AUTHLIB_URL: &str =
   "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
 
-/// Fallback when the Fabric meta endpoint is unreachable: the minimal set that
-/// makes Knot start on Java 21+ (Mixin 0.8.5 from loader 0.15.x cannot).
+/// Fallback when the Fabric meta endpoint is unreachable for the legacy
+/// 1.20.4 runtime: the minimal set that makes Knot start on Java 21+ (Mixin
+/// 0.8.5 from loader 0.15.x cannot). Other versions fail loudly instead.
 const FABRIC_FALLBACK: [(&str, &str); 11] = [
   ("net/fabricmc/fabric-loader/0.16.14/fabric-loader-0.16.14.jar", "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.16.14/fabric-loader-0.16.14.jar"),
   ("net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar", "https://maven.fabricmc.net/net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar"),
@@ -60,16 +62,27 @@ const FABRIC_FALLBACK: [(&str, &str); 11] = [
   ("net/fabricmc/access-widener/2.1.3/access-widener-2.1.3.jar", "https://maven.fabricmc.net/net/fabricmc/access-widener/2.1.3/access-widener-2.1.3.jar"),
 ];
 
-#[derive(Deserialize)]
-struct FabricProfile {
-  libraries: Vec<FabricLibrary>,
+#[derive(Serialize, Deserialize)]
+struct CatalogEnvelope {
+  data: Option<Catalog>,
 }
 
-#[derive(Deserialize)]
-struct FabricLibrary {
-  name: String,
+#[derive(Serialize, Deserialize)]
+struct Catalog {
+  #[serde(default, rename = "default")]
+  default_server: Option<String>,
   #[serde(default)]
-  url: Option<String>,
+  servers: std::collections::HashMap<String, CatalogServer>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CatalogServer {
+  #[serde(default)]
+  runtime: Option<RuntimeDescriptor>,
+  #[serde(default)]
+  available: bool,
+  #[serde(default)]
+  excluded: bool,
 }
 
 /// `group:artifact:version[:classifier]` -> maven relative path.
@@ -376,90 +389,239 @@ pub async fn cancel_play() -> Result<(), String> {
   Ok(())
 }
 
-/// Step 1: version manifest + client jar.
-async fn install_client(app: &AppHandle, game_dir: &Path) -> Result<(VersionManifest, PathBuf), String> {
+/// Step 1: version manifest + client jar, resolved from the runtime descriptor.
+async fn install_client(
+  app: &AppHandle,
+  game_dir: &Path,
+  runtime: &RuntimeDescriptor,
+  paths: &RuntimePaths,
+) -> Result<VersionManifest, String> {
   crate::diag::info("stage: client");
-  let manifest_path = game_dir.join("1.20.4.json");
+  paths.ensure()?;
 
-  let text = with_retry(app, crate::tr!("Манифест версии", "Version manifest"), || Box::pin(async {
-    let response = crate::common::http_get(VERSION_MANIFEST_URL).await?;
-    response.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
-  }))
+  // Fast path: an installed runtime needs no network at all. The client hash
+  // still comes from the stored manifest, so a truncated jar is re-downloaded.
+  if let Ok(manifest) = read_json::<VersionManifest>(&paths.version_json) {
+    let artifact = &manifest.downloads.client;
+
+    if crate::common::verify_sha1_opt(&paths.client, artifact.sha1.as_deref()) {
+      return Ok(manifest);
+    }
+  }
+
+  // Remember the descriptor next to the installed files: cleanup and support
+  // diagnostics can tell which client a runtime directory belongs to.
+  let _ = fs::write(
+    &paths.meta_json,
+    serde_json::to_vec_pretty(&serde_json::json!({ "runtime": runtime })).unwrap_or_default(),
+  );
+
+  let index = fetch_version_index(app, game_dir).await?;
+  let entry = index
+    .versions
+    .iter()
+    .find(|version| version.id == runtime.minecraft)
+    .ok_or_else(|| {
+      format!(
+        "{}: {}",
+        crate::tr!("Версия Minecraft отсутствует в индексе Mojang", "Minecraft version is not in the Mojang index"),
+        runtime.minecraft
+      )
+    })?;
+
+  let text = with_retry(app, crate::tr!("Манифест версии", "Version manifest"), || {
+    let url = entry.url.clone();
+    Box::pin(async move {
+      let response = crate::common::http_get(&url).await?;
+      response.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
+    })
+  })
   .await?;
 
-  fs::write(&manifest_path, &text).map_err(|e| e.to_string())?;
-  let manifest: VersionManifest = read_json(&manifest_path).map_err(|e| format!("{}: {e}", crate::tr!("Манифест версии", "Version manifest")))?;
+  if let Some(expected) = &entry.sha1 {
+    if !sha1_matches(text.as_bytes(), expected) {
+      return Err(format!(
+        "{}: {}",
+        crate::tr!("Манифест версии повреждён", "Version manifest is corrupt"),
+        runtime.minecraft
+      ));
+    }
+  }
 
-  let client_path = game_dir.join("client.jar");
+  fs::write(&paths.version_json, &text).map_err(|e| e.to_string())?;
+  let manifest: VersionManifest = read_json(&paths.version_json)
+    .map_err(|e| format!("{}: {e}", crate::tr!("Манифест версии", "Version manifest")))?;
+
   let artifact = &manifest.downloads.client;
 
-  if !crate::common::verify_sha1_opt(&client_path, artifact.sha1.as_deref()) {
+  if !crate::common::verify_sha1_opt(&paths.client, artifact.sha1.as_deref()) {
     let mut progress = Progress::new(app, "download-progress", crate::tr!("Загрузка клиента Minecraft…", "Downloading the Minecraft client…"), 2.0, 12.0);
 
     download_verified(
       app,
       &artifact.url,
-      &client_path,
+      &paths.client,
       artifact.sha1.as_deref(),
       Some(&mut progress),
     )
     .await?;
   }
 
-  Ok((manifest, client_path))
+  Ok(manifest)
 }
 
-/// Step 2: Fabric loader and its dependencies.
-/// Resolved from the Fabric meta profile so versions always match the loader;
-/// falls back to a pinned set when the endpoint is unreachable.
-async fn install_fabric(app: &AppHandle, game_dir: &Path) -> Result<(), String> {
-  crate::diag::info("stage: fabric");
+/// Mojang's version index, cached so an offline rerun still resolves.
+fn version_cache_path(game_dir: &Path) -> PathBuf {
+  game_dir.join("logs").join("versions.cache.json")
+}
 
-  let profile_url = format!(
-    "https://meta.fabricmc.net/v2/versions/loader/1.20.4/{FABRIC_LOADER_VERSION}/profile/json"
-  );
-
-  let profile = with_retry(app, "Fabric profile", || Box::pin(async {
-    let response = crate::common::http_get(&profile_url).await?;
-    response.error_for_status().map_err(|e| e.to_string())?.json::<FabricProfile>().await.map_err(|e| e.to_string())
-  }))
+async fn fetch_version_index(app: &AppHandle, game_dir: &Path) -> Result<VersionIndex, String> {
+  let fetched = with_retry(app, crate::tr!("Индекс версий Mojang", "Mojang version index"), || {
+    Box::pin(async {
+      let response = crate::common::http_get(VERSION_INDEX_URL).await?;
+      response
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json::<VersionIndex>()
+        .await
+        .map_err(|e| e.to_string())
+    })
+  })
   .await;
 
-  let libraries: Vec<(String, String)> = match profile {
-    Ok(profile) => profile
-      .libraries
-      .iter()
-      .filter_map(|library| {
-        let path = maven_path(&library.name)?;
-        let base = library.url.clone().unwrap_or_else(|| "https://maven.fabricmc.net/".to_string());
-        Some((format!("{}{}", base.trim_end_matches('/'), format!("/{path}")), path))
+  match fetched {
+    Ok(index) => {
+      let cache = version_cache_path(game_dir);
+      if let Some(parent) = cache.parent() {
+        let _ = fs::create_dir_all(parent);
+      }
+      if let Ok(raw) = serde_json::to_vec(&index) {
+        let _ = fs::write(&cache, raw);
+      }
+      Ok(index)
+    }
+    Err(error) => match read_json::<VersionIndex>(&version_cache_path(game_dir)) {
+      Ok(index) => {
+        crate::diag::warn(format!("version index unavailable ({error}), using the cached copy"));
+        Ok(index)
+      }
+      Err(_) => Err(error),
+    },
+  }
+}
+
+fn sha1_matches(bytes: &[u8], expected: &str) -> bool {
+  use sha1::{Digest, Sha1};
+
+  hex::encode(Sha1::digest(bytes)) == expected
+}
+
+/// Step 2: loader profile and its dependencies.
+///
+/// Fabric and Quilt expose the same profile shape, so both resolve through
+/// their meta endpoint. Forge/NeoForge need an installer and are rejected with
+/// a clear message instead of silently launching the wrong client.
+async fn install_loader(
+  app: &AppHandle,
+  game_dir: &Path,
+  runtime: &RuntimeDescriptor,
+  paths: &RuntimePaths,
+) -> Result<Option<LoaderProfile>, String> {
+  if runtime.is_vanilla() {
+    let _ = fs::remove_file(&paths.loader_json);
+    return Ok(None);
+  }
+
+  let cached = read_json::<LoaderProfile>(&paths.loader_json).ok();
+  let version = runtime.loader_version.as_deref().unwrap_or_default();
+
+  let profile = match cached {
+    Some(profile) if !profile.libraries.is_empty() => profile,
+    _ => {
+      crate::diag::info(format!("stage: loader ({} {version})", runtime.loader));
+
+      let base = match runtime.loader.as_str() {
+        "fabric" => "https://meta.fabricmc.net/v2/versions/loader",
+        "quilt" => "https://meta.quiltmc.org/v3/versions/loader",
+        other => {
+          return Err(format!(
+            "{}: {other}",
+            crate::tr!("Загрузчик пока не поддерживается лаунчером", "Loader is not supported by the launcher yet")
+          ))
+        }
+      };
+
+      let url = format!("{base}/{}/{version}/profile/json", runtime.minecraft);
+      let fetched = with_retry(app, "Loader profile", || {
+        let url = url.clone();
+        Box::pin(async move {
+          let response = crate::common::http_get(&url).await?;
+          response.error_for_status().map_err(|e| e.to_string())?.json::<LoaderProfile>().await.map_err(|e| e.to_string())
+        })
       })
-      .collect(),
-    Err(error) => {
-      crate::diag::warn(format!("fabric meta unavailable ({error}), using pinned versions"));
-      FABRIC_FALLBACK
-        .iter()
-        .map(|(path, url)| ((*url).to_string(), (*path).to_string()))
-        .collect()
+      .await;
+
+      let profile = match fetched {
+        Ok(profile) => profile,
+        Err(error) if *runtime == legacy() => {
+          crate::diag::warn(format!("loader meta unavailable ({error}), using pinned versions"));
+          LoaderProfile {
+            main_class: "net.fabricmc.loader.impl.launch.knot.KnotClient".to_string(),
+            libraries: FABRIC_FALLBACK
+              .iter()
+              .map(|(path, _url)| crate::runtime::LoaderLibrary {
+                name: pinned_library_name(path),
+                url: Some("https://maven.fabricmc.net/".to_string()),
+              })
+              .collect(),
+          }
+        }
+        Err(error) => return Err(error),
+      };
+
+      fs::write(&paths.loader_json, serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+      profile
     }
   };
 
-  let total = libraries.len().max(1);
-  prune_outdated(&libraries.iter().map(|(_, relative)| relative.clone()).collect::<Vec<_>>(), game_dir);
+  let total = profile.libraries.len().max(1);
 
-  for (index, (url, relative)) in libraries.iter().enumerate() {
+  for (index, library) in profile.libraries.iter().enumerate() {
     ensure_not_cancelled()?;
-    emit(app, format!("Fabric: {}/{total}", index + 1), 12.0 + ((index + 1) as f64 / total as f64) * 4.0);
+    emit(app, format!("Loader: {}/{total}", index + 1), 12.0 + ((index + 1) as f64 / total as f64) * 4.0);
 
-    let path = game_dir.join("libraries").join(relative);
+    let Some(relative) = maven_path(&library.name) else { continue };
+    let path = game_dir.join("libraries").join(&relative);
+
     if path.exists() {
       continue;
     }
 
-    download_verified(app, url, &path, None, None).await?;
+    let base = library.url.clone().unwrap_or_else(|| "https://maven.fabricmc.net/".to_string());
+    let url = format!("{}/{relative}", base.trim_end_matches('/'));
+
+    download_verified(app, &url, &path, None, None).await?;
   }
 
-  Ok(())
+  Ok(Some(profile))
+}
+
+/// Pinned fallback entries are stored as maven paths; the profile wants
+/// `group:artifact:version`, which is the path with slashes and the version
+/// file turned back into coordinates.
+fn pinned_library_name(path: &str) -> String {
+  let parts: Vec<&str> = path.split('/').collect();
+
+  if parts.len() < 4 {
+    return path.replace('/', ":");
+  }
+
+  let group = parts[..parts.len() - 3].join(".");
+  let artifact = parts[parts.len() - 3];
+  let version = parts[parts.len() - 2];
+
+  format!("{group}:{artifact}:{version}")
 }
 
 /// `authlib-injector` is a JVM agent, not a library: the game loads it with
@@ -478,50 +640,18 @@ async fn install_authlib(app: &AppHandle, game_dir: &Path) -> Result<PathBuf, St
   Ok(path)
 }
 
-/// Old loader/mixin/asm jars stay on the classpath forever otherwise, and a
-/// stale Mixin 0.8.5 breaks startup on Java 21+.
-fn prune_outdated(desired: &[String], game_dir: &Path) {
-  const ROOTS: [&str; 7] = [
-    "net/fabricmc/fabric-loader",
-    "net/fabricmc/sponge-mixin",
-    "org/ow2/asm/asm",
-    "org/ow2/asm/asm-analysis",
-    "org/ow2/asm/asm-commons",
-    "org/ow2/asm/asm-tree",
-    "org/ow2/asm/asm-util",
-  ];
-
-  let libraries = game_dir.join("libraries");
-
-  // Jars live one level deeper (`<artifact>/<version>/<file>.jar`), so walk the
-  // whole subtree instead of a flat read_dir.
-  for root in ROOTS {
-    for entry in walkdir::WalkDir::new(libraries.join(root)) {
-      let Ok(entry) = entry else { continue };
-      let path = entry.path();
-
-      if !path.is_file() || path.extension().map_or(true, |ext| ext != "jar") {
-        continue;
-      }
-
-      let relative = path
-        .strip_prefix(&libraries)
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default();
-
-      if !desired.iter().any(|d| d == &relative) {
-        crate::diag::info(format!("removing outdated library: {relative}"));
-        let _ = fs::remove_file(path);
-      }
-    }
-  }
-}
-
 /// Step 3: Mojang libraries plus the native archives for the current OS/arch.
-async fn install_libraries(app: &AppHandle, game_dir: &Path, manifest: &VersionManifest) -> Result<(), String> {
+/// Jars go to the shared maven cache, natives stay inside the runtime because
+/// two client versions can ship different native sets.
+async fn install_libraries(
+  app: &AppHandle,
+  game_dir: &Path,
+  manifest: &VersionManifest,
+  paths: &RuntimePaths,
+) -> Result<(), String> {
   crate::diag::info("stage: libraries");
-  let natives_dir = game_dir.join("natives");
-  fs::create_dir_all(&natives_dir).map_err(|e| e.to_string())?;
+  let natives_dir = &paths.natives;
+  fs::create_dir_all(natives_dir).map_err(|e| e.to_string())?;
 
   let mut jars: Vec<(String, PathBuf, Option<String>)> = Vec::new();
   let mut natives: Vec<(String, PathBuf, String, Option<String>)> = Vec::new();
@@ -572,7 +702,7 @@ async fn install_libraries(app: &AppHandle, game_dir: &Path, manifest: &VersionM
 
     if path.exists() {
       if sha1.as_deref().map_or(true, |expected| crate::common::verify_sha1(path, expected)) {
-        extract_natives(path, &natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
+        extract_natives(path, natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
         continue;
       }
 
@@ -580,7 +710,7 @@ async fn install_libraries(app: &AppHandle, game_dir: &Path, manifest: &VersionM
     }
 
     download_verified(app, url, path, sha1.as_deref(), None).await?;
-    extract_natives(path, &natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
+    extract_natives(path, natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
   }
 
   emit(app, crate::tr!("Библиотеки готовы", "Libraries ready"), 32.0);
@@ -963,26 +1093,70 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
   Ok(())
 }
 
-fn build_classpath(game_dir: &Path, client: &Path) -> String {
-  let mut entries: Vec<String> = Vec::new();
+/// Exact classpath of one runtime: only the libraries its manifest and loader
+/// profile name. Walking the whole `libraries/` cache would mix artifacts of
+/// different Minecraft versions and break the older client.
+fn build_classpath(
+  game_dir: &Path,
+  paths: &RuntimePaths,
+  manifest: &VersionManifest,
+  loader: Option<&LoaderProfile>,
+) -> Result<String, String> {
+  let mut entries: Vec<PathBuf> = Vec::new();
+  let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-  for entry in walkdir::WalkDir::new(game_dir.join("libraries")) {
-    let Ok(entry) = entry else { continue };
+  let mut push = |relative: String, entries: &mut Vec<PathBuf>| {
+    if !seen.insert(relative.clone()) {
+      return Ok(());
+    }
 
-    if entry.path().extension().map_or(false, |ext| ext == "jar") {
-      entries.push(entry.path().to_string_lossy().replace("\\\\?\\", ""));
+    let path = game_dir.join("libraries").join(&relative);
+
+    if !path.is_file() {
+      return Err(format!(
+        "{}: {relative}",
+        crate::tr!("Библиотека не установлена", "Library is not installed")
+      ));
+    }
+
+    entries.push(path);
+    Ok(())
+  };
+
+  for library in manifest.libraries.iter().filter(|library| library_allowed(library)) {
+    if let Some(artifact) = &library.downloads.artifact {
+      if let Some(relative) = artifact_path(library, artifact) {
+        push(relative, &mut entries)?;
+      }
     }
   }
 
-  entries.push(client.to_string_lossy().replace("\\\\?\\", ""));
-  entries.join(if cfg!(windows) { ";" } else { ":" })
+  if let Some(profile) = loader {
+    for library in &profile.libraries {
+      if let Some(relative) = maven_path(&library.name) {
+        push(relative, &mut entries)?;
+      }
+    }
+  }
+
+  entries.push(paths.client.clone());
+
+  Ok(
+    entries
+      .iter()
+      .map(|path| path.to_string_lossy().replace("\\\\?\\", ""))
+      .collect::<Vec<_>>()
+      .join(if cfg!(windows) { ";" } else { ":" }),
+  )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch_game(
   app: &AppHandle,
   game_dir: &Path,
-  client: &Path,
+  paths: &RuntimePaths,
   manifest: &VersionManifest,
+  loader: Option<&LoaderProfile>,
   nickname: &str,
   ram_mb: u32,
   server: Option<&str>,
@@ -996,7 +1170,7 @@ fn launch_game(
 
   // Pass the classpath as one argument: an `@argfile` splits on whitespace and
   // breaks on macOS, where the game directory lives under "Application Support".
-  let classpath = build_classpath(game_dir, client);
+  let classpath = build_classpath(game_dir, paths, manifest, loader)?;
 
   let java = crate::common::resolve_java();
   let mut version_command = std::process::Command::new(&java);
@@ -1019,7 +1193,7 @@ fn launch_game(
   command
     .current_dir(game_dir)
     .arg(format!("-Xmx{ram_mb}m"))
-    .arg(format!("-Djava.library.path={}", game_dir.join("natives").display()))
+    .arg(format!("-Djava.library.path={}", paths.natives.display()))
     .arg("-Djava.net.preferIPv4Stack=true")
     // Read by the client mod: it prints "Fasberry v<version> · <date>" on the HUD.
     .arg(format!("-Dfasberry.version={}", app.package_info().version))
@@ -1105,7 +1279,7 @@ fn launch_game(
   command
     .arg("-cp")
     .arg(&classpath)
-    .arg("net.fabricmc.loader.impl.launch.knot.KnotClient")
+    .arg(loader.map(|profile| profile.main_class.as_str()).unwrap_or("net.minecraft.client.main.Main"))
     .args(game_args)
     // Detach stdio into a file: with pipes the game dies from SIGPIPE once the
     // launcher window is closed, because nobody reads the other end anymore.
@@ -1455,6 +1629,91 @@ pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, 
   }
 }
 
+/// Runtime catalog from the API: which client each server needs. It is small
+/// and static, so it is cached next to the logs; a panel outage must not stop
+/// the launcher from knowing how to start a client.
+fn catalog_cache_path(game_dir: &Path) -> PathBuf {
+  game_dir.join("logs").join("catalog.cache.json")
+}
+
+async fn fetch_catalog(_app: &AppHandle, game_dir: &Path) -> Option<Catalog> {
+  let url = format!("{}/server/catalog", crate::common::api_base());
+
+  let fetched = async {
+    let response = tokio::time::timeout(
+      std::time::Duration::from_secs(10),
+      crate::common::http_get(&url),
+    )
+    .await
+    .map_err(|_| "timeout".to_string())??;
+
+    let value = response
+      .error_for_status()
+      .map_err(|e| e.to_string())?
+      .json::<CatalogEnvelope>()
+      .await
+      .map_err(|e| e.to_string())?;
+
+    value.data.ok_or_else(|| "empty catalog".to_string())
+  }
+  .await;
+
+  match fetched {
+    Ok(catalog) => {
+      let cache = catalog_cache_path(game_dir);
+      if let Some(parent) = cache.parent() {
+        let _ = fs::create_dir_all(parent);
+      }
+      if let Ok(raw) = serde_json::to_vec(&catalog) {
+        let _ = fs::write(&cache, raw);
+      }
+      Some(catalog)
+    }
+    Err(error) => match read_json::<Catalog>(&catalog_cache_path(game_dir)) {
+      Ok(catalog) => {
+        crate::diag::warn(format!("runtime catalog unavailable ({error}), using the cached copy"));
+        Some(catalog)
+      }
+      Err(_) => {
+        crate::diag::warn(format!("runtime catalog unavailable ({error})"));
+        None
+      }
+    },
+  }
+}
+
+/// Descriptor of the client to install for `server`.
+///
+/// The API is the source of truth. Until the catalog endpoint is deployed the
+/// launcher falls back to the legacy 1.20.4 stack, but only when the catalog is
+/// unreachable, never when it explicitly lists the server with another runtime.
+async fn resolve_runtime(
+  app: &AppHandle,
+  game_dir: &Path,
+  server: Option<&str>,
+) -> Result<RuntimeDescriptor, String> {
+  let Some(server) = server else {
+    return Ok(legacy());
+  };
+
+  let Some(catalog) = fetch_catalog(app, game_dir).await else {
+    crate::diag::warn("catalog unavailable, installing the legacy 1.20.4 runtime");
+    return Ok(legacy());
+  };
+
+  let entry = catalog.servers.get(server).ok_or_else(|| {
+    format!(
+      "{}: {server}",
+      crate::tr!("Сервер отсутствует в каталоге", "Server is not in the catalog")
+    )
+  })?;
+
+  match &entry.runtime {
+    Some(runtime) => runtime.normalized(),
+    None => Ok(legacy()),
+  }
+}
+
 async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&str>) -> Result<(), String> {
   let game_dir = get_game_dir();
   ensure_single_instance(&game_dir)?;
@@ -1462,9 +1721,19 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   emit(app, crate::tr!("Подготовка…", "Preparing…"), 0.0);
   fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
 
-  let (manifest, client) = install_client(app, &game_dir).await?;
-  install_fabric(app, &game_dir).await?;
-  install_libraries(app, &game_dir, &manifest).await?;
+  let runtime = resolve_runtime(app, &game_dir, server).await?;
+  let paths = RuntimePaths::new(&game_dir, &runtime);
+  crate::diag::info(format!(
+    "runtime: {} ({}, java {})",
+    runtime.key(),
+    runtime.loader,
+    runtime.java_major
+  ));
+  emit(app, format!("{} {}", crate::tr!("Клиент", "Client"), runtime.minecraft), 1.0);
+
+  let manifest = install_client(app, &game_dir, &runtime, &paths).await?;
+  let loader = install_loader(app, &game_dir, &runtime, &paths).await?;
+  install_libraries(app, &game_dir, &manifest, &paths).await?;
   sync_content(app, &game_dir, server).await?;
   install_assets(app, &game_dir, &manifest).await?;
 
@@ -1482,16 +1751,114 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   let game = crate::auth::request_game_session().await?;
 
   launch_game(
-    app, &game_dir, &client, &manifest, nickname, ram_mb, server, &ticket, &authlib, &game,
+    app,
+    &game_dir,
+    &paths,
+    &manifest,
+    loader.as_ref(),
+    nickname,
+    ram_mb,
+    server,
+    &ticket,
+    &authlib,
+    &game,
   )
 }
 
 #[cfg(test)]
 mod tests {
-  use super::{api_host_from, masked_args, ticket_host, valid_ticket};
+  use super::{api_host_from, build_classpath, masked_args, ticket_host, valid_ticket};
   use crate::auth::dash_uuid;
+  use crate::mojang::{Artifact, Downloads, Library, LibraryDownloads, VersionManifest};
+  use crate::runtime::{RuntimeDescriptor, RuntimePaths};
+  use std::path::Path;
 
   const TICKET: &str = "cjwwsjerq6ytlkcf36td25zcpdcnyeaqmilxnab5ua25ru3gwzlq";
+
+  fn runtime_paths(game_dir: &Path) -> RuntimePaths {
+    RuntimePaths::new(
+      game_dir,
+      &RuntimeDescriptor {
+        minecraft: "1.20.4".to_string(),
+        loader: "fabric".to_string(),
+        loader_version: Some("0.16.14".to_string()),
+        java_major: 21,
+      },
+    )
+  }
+
+  fn manifest_with(libraries: Vec<Library>) -> VersionManifest {
+    VersionManifest {
+      id: "1.20.4".to_string(),
+      libraries,
+      downloads: Downloads {
+        client: Artifact { path: None, url: "https://example.invalid/client.jar".to_string(), sha1: None },
+      },
+      asset_index: crate::mojang::AssetIndexRef {
+        id: "12".to_string(),
+        url: "https://example.invalid/index.json".to_string(),
+      },
+    }
+  }
+
+  fn library(name: &str, relative: &str) -> Library {
+    Library {
+      name: name.to_string(),
+      downloads: LibraryDownloads {
+        artifact: Some(Artifact {
+          path: Some(relative.to_string()),
+          url: "https://example.invalid/library.jar".to_string(),
+          sha1: None,
+        }),
+        classifiers: Default::default(),
+      },
+      rules: Vec::new(),
+      natives: Default::default(),
+    }
+  }
+
+  #[test]
+  fn classpath_contains_only_the_runtime_libraries() {
+    let game_dir = std::env::temp_dir().join(format!("fasberry-cp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&game_dir);
+
+    let wanted = "net/example/wanted/1.0/wanted-1.0.jar";
+    let stray = "net/example/stray/2.0/stray-2.0.jar";
+
+    for relative in [wanted, stray] {
+      let path = game_dir.join("libraries").join(relative);
+      std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+      std::fs::write(path, b"jar").unwrap();
+    }
+
+    let paths = runtime_paths(&game_dir);
+    paths.ensure().unwrap();
+    std::fs::write(&paths.client, b"client").unwrap();
+
+    let manifest = manifest_with(vec![library("net.example:wanted:1.0", wanted)]);
+    let classpath = build_classpath(&game_dir, &paths, &manifest, None).unwrap();
+
+    assert!(classpath.contains(wanted));
+    assert!(classpath.contains(&*paths.client.to_string_lossy()));
+    // A jar from another runtime is in the shared cache but must never load.
+    assert!(!classpath.contains(stray));
+
+    let _ = std::fs::remove_dir_all(&game_dir);
+  }
+
+  #[test]
+  fn classpath_fails_when_a_library_was_not_installed() {
+    let game_dir = std::env::temp_dir().join(format!("fasberry-cp-missing-{}", std::process::id()));
+    let paths = runtime_paths(&game_dir);
+    let manifest = manifest_with(vec![library(
+      "net.example:missing:1.0",
+      "net/example/missing/1.0/missing-1.0.jar",
+    )]);
+
+    let error = build_classpath(&game_dir, &paths, &manifest, None).unwrap_err();
+
+    assert!(error.contains("missing-1.0.jar"));
+  }
 
   #[test]
   fn launch_args_hide_the_access_token() {

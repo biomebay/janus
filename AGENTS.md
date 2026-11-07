@@ -37,7 +37,8 @@ mod `../mods`, proxy plugins `../plugins`. Launcher work is tracked in Linear
 - `src/shared/const/` - static asset URLs.
 - `src-tauri/src/` - `commands.rs` (launch, content, process), `auth.rs` (login,
   session, join ticket, game token), `pack.rs` (modpack sync), `mojang.rs`
-  (versions, libraries, arguments), `settings.rs` (paths, java, locale),
+  (versions, libraries, arguments), `runtime.rs` (per-server client runtimes),
+  `settings.rs` (paths, java, locale),
   `update.rs` (self-update via `tauri-plugin-updater`),
   `common.rs` (paths, http, hashing, downloads), `diag.rs` (logs), `i18n.rs`.
 - `tools/build/` - build and publish toolkit; read `tools/build/AGENT.md` before
@@ -84,7 +85,9 @@ change in `messages/`, otherwise `tsc` fails on missing `m.*` keys.
 
 1. `auth_login` stores the token in the OS keyring, `auth_validate` restores it;
    without a session the UI lands on `/auth`.
-2. `play_action` fetches the pack/manifest, then requests a join ticket
+2. `play_action` resolves the server's client runtime from `/server/catalog`
+   (`runtimes/<minecraft>-<loader>-<loaderVersion>-java<major>/`; assets and
+   libraries stay shared), installs it, then requests a join ticket
    (`POST /launcher/session/ticket`) and a game session.
 3. The game gets `-Dfasberry.version` / `-Dfasberry.build`, the real
    `--uuid`/`--accessToken`, `authlib-injector` and a hosts file that pins the API

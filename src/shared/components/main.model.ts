@@ -21,6 +21,13 @@ export type ProgressPayload = {
   bytesPerSecond?: number,
 }
 
+export type ServerRuntime = {
+  minecraft: string,
+  loader: string,
+  loaderVersion: string | null,
+  javaMajor: number,
+}
+
 export type StatusPayload = {
   fullname: string,
   status: string,
@@ -29,7 +36,13 @@ export type StatusPayload = {
   thumbnail: string,
   players: string[],
   available: boolean,
-  description?: string
+  description?: string,
+  // Per-server client runtime from the catalog (MN-173); optional so a cached
+  // status snapshot from an older API still parses.
+  runtime?: ServerRuntime,
+  content?: { pack: string | null },
+  default?: boolean,
+  clientMod?: "required" | "optional",
 }
 type Status = {
   proxy: StatusPayload,
