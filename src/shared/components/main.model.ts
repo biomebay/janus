@@ -362,6 +362,51 @@ startPlay.onReject.onCall((ctx, e) => {
   if (!isCancelled(e)) toast.error(String(e))
 })
 
+export type DiskUsage = {
+  total: number,
+  runtimes: number,
+  assets: number,
+  libraries: number,
+  mods: number,
+  java: number,
+  packs: number,
+}
+
+export type CleanupReport = {
+  freed: number,
+  removed: string[],
+}
+
+/** Disk usage and the catalog-based cleanup of unused runtimes/content. */
+export const $disk = atom(null, "disk").pipe(
+  withAssign((_, name) => ({
+    usage: reatomAsync(async (ctx) => {
+      return await ctx.schedule(() => invoke<DiskUsage>("disk_usage"))
+    }, `${name}.usage`).pipe(
+      withDataAtom(null),
+      withStatusesAtom(),
+    ),
+    cleanup: reatomAsync(async (ctx) => {
+      const keep = [ctx.get($serverStatus.selected), ctx.get($defaultServer)]
+        .filter((server): server is string => Boolean(server))
+
+      const report = await ctx.schedule(() =>
+        invoke<CleanupReport>("cleanup_content", { keep })
+      )
+
+      $disk.usage(ctx)
+      toast.success(m.settings_disk_freed({ size: formatMegabytes(report.freed) }))
+      return report
+    }, `${name}.cleanup`).pipe(
+      withStatusesAtom(),
+    ),
+  }))
+)
+
+function formatMegabytes(bytes: number): string {
+  return `${Math.round(bytes / 1024 / 1024)} МБ`
+}
+
 export const $serverStatus = atom(null, "serverStatus").pipe(
   withAssign((_, name) => ({
     fetch: reatomAsync(async (ctx) => {

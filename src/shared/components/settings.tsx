@@ -6,9 +6,9 @@ import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer"
 import { Label } from "../ui/label"
 import { Separator } from "../ui/separator"
 import { Slider, SliderFill, SliderLabel, SliderThumb, SliderTrack } from "../ui/slider"
-import { Component, createSignal, For, JSX, Show, splitProps } from "solid-js"
+import { Component, createSignal, For, JSX, onMount, Show, splitProps } from "solid-js"
 import { $settings, openSettingsPage, SYSTEM_EVENTS } from "./settings.model"
-import { $content, $dwnld, $game, $prefetch, $serverStatus } from "./main.model"
+import { $content, $disk, $dwnld, $game, $prefetch, $serverStatus } from "./main.model"
 import { m } from "../../paraglide/messages"
 import { getLocale, setLocale } from "../../paraglide/runtime"
 import { Button } from "../ui/button"
@@ -17,6 +17,7 @@ import { cn } from "../lib/cn"
 import { atom } from "@reatom/core"
 import { useAtomAccessor } from "../lib/utils"
 import { toast } from "solid-sonner"
+import { formatBytes } from "../lib/format"
 
 type SelectTargetButtonProps = JSX.ButtonHTMLAttributes<HTMLButtonElement> &
 VariantProps<typeof selectTargetButtonVariants> & {
@@ -185,6 +186,52 @@ const NestedPageHeader: Component<{ title: string, onBack: () => void }> = (prop
   </div>
 )
 
+const DiskRow = (props: { label: string, value: number }) => (
+  <div class="flex items-center justify-between w-full text-sm">
+    <span class="text-white/60">{props.label}</span>
+    <span class="text-white">{formatBytes(props.value)}</span>
+  </div>
+)
+
+const DiskPanel = () => {
+  const ctx = useCtx()
+  const usage = useAtomAccessor($disk.usage.dataAtom)
+  const usageStatus = useAtomAccessor($disk.usage.statusesAtom)
+  const cleanupStatus = useAtomAccessor($disk.cleanup.statusesAtom)
+
+  onMount(() => $disk.usage(ctx))
+
+  const loading = () => usageStatus()?.isPending ?? false
+  const cleaning = () => cleanupStatus()?.isPending ?? false
+
+  return (
+    <div class="flex flex-col gap-3 w-full">
+      <Show when={usage()} fallback={<p class="text-sm text-white/50">{loading() ? "…" : "—"}</p>}>
+        {(data) => (
+          <div class="flex flex-col gap-1 w-full rounded-xl bg-neutral-800/50 p-3">
+            <DiskRow label={m.settings_category_total()} value={data().total} />
+            <DiskRow label="Runtimes" value={data().runtimes} />
+            <DiskRow label={m.settings_assets()} value={data().assets} />
+            <DiskRow label={m.settings_libraries()} value={data().libraries} />
+            <DiskRow label="Mods" value={data().mods} />
+            <DiskRow label="Java" value={data().java} />
+            <DiskRow label="Packs" value={data().packs} />
+          </div>
+        )}
+      </Show>
+      <div class="flex gap-2">
+        <Button class="h-10 px-4" disabled={loading() || cleaning()} onClick={() => $disk.usage(ctx)}>
+          {m.settings_disk_refresh()}
+        </Button>
+        <Button class="h-10 px-4" disabled={loading() || cleaning()} onClick={() => $disk.cleanup(ctx)}>
+          {m.settings_disk_cleanup()}
+        </Button>
+      </div>
+      <p class="text-xs text-white/50">{m.settings_disk_hint()}</p>
+    </div>
+  )
+}
+
 export const Settings = () => {
   const ctx = useCtx()
   const backgrounds = useAtomAccessor($settings.background.fetch.dataAtom)
@@ -295,6 +342,9 @@ export const Settings = () => {
                 </Show>
               </div>
             </div>
+          </Category>
+          <Category title={m.settings_category_disk()}>
+            <DiskPanel />
           </Category>
           <Category title={m.settings_category_appearance()}>
             <div class="flex flex-col gap-2 w-full">

@@ -116,5 +116,13 @@
   "api_unreachable": "API unavailable: {error}",
   "toast_download_stopping": "Stopping…",
   "toast_prefetch_failed": "Could not prepare the client: {error}",
-  "settings_paths_locked": "Wait for the install or launch to finish"
+  "settings_paths_locked": "Wait for the install or launch to finish",
+  "settings_category_disk": "Disk",
+  "settings_disk_cleanup": "Clean unused content",
+  "settings_disk_refresh": "Refresh",
+  "settings_disk_freed": "Freed {size}",
+  "settings_category_total": "Total",
+  "settings_assets": "Assets",
+  "settings_libraries": "Libraries",
+  "settings_disk_hint": "Removes runtimes, mods and packs of servers that are gone from the catalog, plus unused JREs."
 }

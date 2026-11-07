@@ -116,5 +116,13 @@
   "api_unreachable": "Нет связи с API: {error}",
   "toast_download_stopping": "Останавливаем…",
   "toast_prefetch_failed": "Не удалось подготовить клиент: {error}",
-  "settings_paths_locked": "Дождитесь завершения установки или запуска"
+  "settings_paths_locked": "Дождитесь завершения установки или запуска",
+  "settings_category_disk": "Диск",
+  "settings_disk_cleanup": "Очистить неиспользуемое",
+  "settings_disk_refresh": "Обновить",
+  "settings_disk_freed": "Освобождено {size}",
+  "settings_category_total": "Всего",
+  "settings_assets": "Ресурсы",
+  "settings_libraries": "Библиотеки",
+  "settings_disk_hint": "Удаляет рантаймы, моды и паки серверов, которых больше нет в каталоге, и неиспользуемые JRE."
 }

@@ -121,6 +121,8 @@ pub fn run() {
       commands::prefetch_status,
       commands::cancel_prefetch,
       commands::content_overview,
+      commands::disk_usage,
+      commands::cleanup_content,
       commands::game_status,
       commands::kill_game,
       commands::cancel_play,
