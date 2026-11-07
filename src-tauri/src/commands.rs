@@ -2015,6 +2015,16 @@ async fn resolve_target(
   };
 
   let entry = catalog.servers.get(&server);
+
+  if let Some(entry) = entry {
+    if !entry.available {
+      return Err(format!(
+        "{}: {server}",
+        crate::tr!("Сервер закрыт для входа", "This server is closed for joining")
+      ));
+    }
+  }
+
   let runtime = match entry.and_then(|entry| entry.runtime.clone()) {
     Some(runtime) => runtime.normalized()?,
     None => legacy(),

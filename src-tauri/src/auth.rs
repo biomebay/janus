@@ -191,6 +191,20 @@ pub async fn request_join_ticket(server: Option<&str>) -> Result<String, String>
       let _ = delete_token();
       return Err(crate::tr!("Сессия истекла, войдите заново", "Session expired, sign in again").to_string());
     }
+    403 => {
+      let body = response.text().await.unwrap_or_default();
+
+      if body.contains("SERVER_UNAVAILABLE") {
+        return Err(
+          crate::tr!("Сервер сейчас закрыт для входа", "This server is closed for joining").to_string(),
+        );
+      }
+
+      return Err(format!(
+        "{}: 403",
+        crate::tr!("Не удалось получить пропуск на вход", "Failed to get a join ticket")
+      ));
+    }
     200 => {}
     status => {
       return Err(format!(
