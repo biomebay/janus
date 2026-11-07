@@ -923,7 +923,9 @@ async fn sync_content(
   let files: Vec<ContentFile> = manifest
     .files
     .iter()
-    .filter(|file| !file.path.starts_with("libraries/"))
+    // Game files (the client jar and Mojang libraries) come from the version
+    // manifest, never from the content bucket.
+    .filter(|file| !file.path.starts_with("libraries/") && file.path != "client.jar")
     .filter(|file| content_file_allowed(file, server, minecraft))
     .filter(|file| {
       let safe = crate::common::safe_content_path(&file.path);
