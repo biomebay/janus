@@ -4,8 +4,8 @@ Fasberry launcher: a Tauri 2 shell around a Solid + Reatom + UnoCSS UI, with the
 Rust side owning auth, downloads, pack sync and the game process.
 
 Part of the fasberry monorepo: the API is `../aether` (thunderbird), the client
-mod `../mods`, proxy plugins `../plugins`. Launcher work is tracked in Linear
-(project Fasberry) - read `standards/linear.md` before creating issues.
+mod `../mods`, proxy plugins `../plugins`. Launcher work is tracked in Plane
+(project Fasberry) - read `standards/plane.md` before creating issues.
 
 ## Hard rules
 
@@ -43,7 +43,7 @@ mod `../mods`, proxy plugins `../plugins`. Launcher work is tracked in Linear
   `common.rs` (paths, http, hashing, downloads), `diag.rs` (logs), `i18n.rs`.
 - `tools/build/` - build and publish toolkit; read `tools/build/AGENT.md` before
   touching it.
-- `standards/linear.md` - Linear conventions for this repo.
+- `standards/plane.md` - Plane conventions for this repo.
 
 ## Commands
 
