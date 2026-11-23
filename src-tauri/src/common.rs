@@ -11,44 +11,66 @@ use tauri::{AppHandle, Emitter};
 
 pub const FOLDER_NAME: &str = ".fasberry";
 
-pub static CANCEL: AtomicBool = AtomicBool::new(false);
+/// One cancellable pipeline: a launch, a background prefetch or a pack update.
+/// Each flow owns its flag, so stopping a prefetch cannot abort an active
+/// launch (and the other way round).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+  Play,
+  Prefetch,
+  Pack,
+}
+
+static PLAY_CANCEL: AtomicBool = AtomicBool::new(false);
+static PREFETCH_CANCEL: AtomicBool = AtomicBool::new(false);
+static PACK_CANCEL: AtomicBool = AtomicBool::new(false);
+
+impl Job {
+  fn flag(self) -> &'static AtomicBool {
+    match self {
+      Job::Play => &PLAY_CANCEL,
+      Job::Prefetch => &PREFETCH_CANCEL,
+      Job::Pack => &PACK_CANCEL,
+    }
+  }
+
+  pub fn request(self) {
+    self.flag().store(true, Ordering::Relaxed);
+  }
+
+  /// Clears the flag for a job that must not inherit an earlier stop (a pack
+  /// update started after the player quit the game, for example).
+  pub fn reset(self) {
+    self.flag().store(false, Ordering::Relaxed);
+  }
+
+  pub fn cancelled(self) -> bool {
+    self.flag().load(Ordering::Relaxed)
+  }
+}
 
 /// Sentinel error the UI recognizes as "the player pressed stop". It carries no
 /// message on purpose: a cancel is not a failure, so it must not be shown as an
 /// error toast or get the "see the log" suffix.
 pub const CANCELLED: &str = "__fasberry_cancelled__";
 
-pub fn is_cancelled() -> bool {
-  CANCEL.load(Ordering::Relaxed)
-}
-
-pub fn request_cancel() {
-  CANCEL.store(true, Ordering::Relaxed);
-}
-
-/// Clears the stop flag for a job that must not inherit an earlier cancel
-/// (an update started after the player quit the game, for example).
-pub fn reset_cancel() {
-  CANCEL.store(false, Ordering::Relaxed);
-}
-
 pub fn cancelled_error() -> String {
   CANCELLED.to_string()
 }
 
-pub fn ensure_not_cancelled() -> Result<(), String> {
-  if is_cancelled() {
+pub fn ensure_not_cancelled(job: Job) -> Result<(), String> {
+  if job.cancelled() {
     Err(cancelled_error())
   } else {
     Ok(())
   }
 }
 
-/// Resolves once the player pressed stop. Polls instead of using a wakeup so a
+/// Resolves once the job was stopped. Polls instead of using a wakeup so a
 /// stalled socket, a slow extraction or a retry backoff cannot keep the
 /// pipeline alive after the cancel; the worst-case latency is this interval.
-pub async fn cancel_signal() {
-  while !is_cancelled() {
+pub async fn cancel_signal(job: Job) {
+  while !job.cancelled() {
     tokio::time::sleep(Duration::from_millis(100)).await;
   }
 }
@@ -539,24 +561,27 @@ impl<'a> Progress<'a> {
 pub async fn download_file(
   url: &str,
   path: &Path,
+  job: Job,
   progress: Option<&mut Progress<'_>>, // ex. `Обновление 2.1 МБ / 9.4 МБ · 43%`
 ) -> Result<(), String> {
-  ensure_not_cancelled()?;
+  ensure_not_cancelled(job)?;
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-  }
-  if path.exists() {
-    fs::remove_file(path).map_err(|e| e.to_string())?;
   }
 
   let partial = path.with_file_name(format!(
     "{}.part",
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into())
   ));
-  let result = download_to(url, &partial, progress).await;
+  let result = download_to(url, &partial, job, progress).await;
 
   match &result {
     Ok(()) => {
+      // Windows cannot rename over an existing file, so the old copy is dropped
+      // only now: a failed download must never destroy the working one.
+      if path.exists() {
+        let _ = fs::remove_file(path);
+      }
       fs::rename(&partial, path)
         .or_else(|_| {
           fs::copy(&partial, path).map(|_| {
@@ -573,13 +598,18 @@ pub async fn download_file(
   }
 }
 
-async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<'_>>) -> Result<(), String> {
-  ensure_not_cancelled()?;
+async fn download_to(
+  url: &str,
+  path: &Path,
+  job: Job,
+  mut progress: Option<&mut Progress<'_>>,
+) -> Result<(), String> {
+  ensure_not_cancelled(job)?;
 
   // The request itself can hang on a dead CDN, so it races the cancel too.
   let response = tokio::select! {
     response = http_get(url) => response?,
-    _ = cancel_signal() => return Err(cancelled_error()),
+    _ = cancel_signal(job) => return Err(cancelled_error()),
   };
 
   if !response.status().is_success() {
@@ -599,12 +629,12 @@ async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<
   loop {
     let next = tokio::select! {
       next = chunks.next() => next,
-      _ = cancel_signal() => return Err(cancelled_error()),
+      _ = cancel_signal(job) => return Err(cancelled_error()),
     };
     let Some(item) = next else {
       break;
     };
-    ensure_not_cancelled()?;
+    ensure_not_cancelled(job)?;
     let chunk = item.map_err(|e| e.to_string())?;
     file.write_all(&chunk).map_err(|e| e.to_string())?;
     received += chunk.len() as u64;
@@ -618,12 +648,18 @@ async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<
   Ok(())
 }
 
-/// `true` when the file already matches the expected sha1 (or no hash is known).
-pub fn verify_sha1_opt(path: &Path, expected: Option<&str>) -> bool {
-  match expected {
-    Some(hash) => path.exists() && verify_sha1(path, hash),
-    None => path.exists(),
-  }
+/// Hashing a multi-gigabyte jar on the async runtime stalls every other command,
+/// so the pipelines await the blocking pool instead.
+pub async fn verify_sha256_async(path: PathBuf, expected: String) -> bool {
+  tauri::async_runtime::spawn_blocking(move || verify_sha256(&path, &expected))
+    .await
+    .unwrap_or(false)
+}
+
+pub async fn verify_sha1_async(path: PathBuf, expected: String) -> bool {
+  tauri::async_runtime::spawn_blocking(move || verify_sha1(&path, &expected))
+    .await
+    .unwrap_or(false)
 }
 
 pub fn verify_sha1(path: &Path, expected: &str) -> bool {
@@ -644,4 +680,24 @@ pub fn verify_sha1(path: &Path, expected: &str) -> bool {
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
   let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
   serde_json::from_str(&raw).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::Job;
+
+  #[test]
+  fn stopping_one_job_keeps_the_others_running() {
+    Job::Play.reset();
+    Job::Prefetch.reset();
+    Job::Pack.reset();
+
+    Job::Prefetch.request();
+
+    assert!(Job::Prefetch.cancelled());
+    assert!(!Job::Play.cancelled());
+    assert!(!Job::Pack.cancelled());
+
+    Job::Prefetch.reset();
+  }
 }

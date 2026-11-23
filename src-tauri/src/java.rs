@@ -115,6 +115,7 @@ pub async fn ensure_jre(
   major: u32,
   from: f64,
   to: f64,
+  job: crate::common::Job,
 ) -> Result<PathBuf, String> {
   if let Some(binary) = installed(game_dir, major) {
     crate::diag::info(format!("java {major}: using managed {}", binary.display()));
@@ -132,11 +133,11 @@ pub async fn ensure_jre(
       jre.url.rsplit('/').next().unwrap_or("jre.tar.gz").to_string()
     });
 
-    return install_archive(app, game_dir, major, from, to, &jre.url, &jre.sha256, &name).await;
+    return install_archive(app, game_dir, major, from, to, job, &jre.url, &jre.sha256, &name).await;
   }
 
   crate::diag::info(format!("java {major}: downloading Temurin JRE"));
-  download_jre(app, game_dir, major, from, to).await
+  download_jre(app, game_dir, major, from, to, job).await
 }
 
 async fn download_jre(
@@ -145,6 +146,7 @@ async fn download_jre(
   major: u32,
   from: f64,
   to: f64,
+  job: crate::common::Job,
 ) -> Result<PathBuf, String> {
   let url = format!(
     "{ADOPTIUM_API}/{major}/hotspot?architecture={}&image_type=jre&os={}&vendor=eclipse",
@@ -152,7 +154,7 @@ async fn download_jre(
     adoptium_os()
   );
 
-  let assets = crate::retry::with_retry(app, &format!("Java {major}"), || {
+  let assets = crate::retry::with_retry(app, &format!("Java {major}"), Some(job), || {
     let url = url.clone();
     Box::pin(async move {
       let response = crate::common::http_get(&url).await?;
@@ -172,7 +174,7 @@ async fn download_jre(
     .map(|asset| asset.binary.package)
     .ok_or_else(|| format!("{}: {major}", crate::tr!("Нет JRE для Java", "No JRE build for Java")))?;
 
-  install_archive(app, game_dir, major, from, to, &package.link, &package.checksum, &package.name).await
+  install_archive(app, game_dir, major, from, to, job, &package.link, &package.checksum, &package.name).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -182,6 +184,7 @@ async fn install_archive(
   major: u32,
   from: f64,
   to: f64,
+  job: crate::common::Job,
   url: &str,
   checksum: &str,
   name: &str,
@@ -198,9 +201,9 @@ async fn install_archive(
     to,
   );
 
-  crate::retry::download_verified(app, url, &archive, None, Some(&mut progress)).await?;
+  crate::retry::download_verified(app, url, &archive, job, None, Some(&mut progress)).await?;
 
-  if !crate::common::verify_sha256(&archive, checksum) {
+  if !crate::common::verify_sha256_async(archive.clone(), checksum.to_string()).await {
     let _ = fs::remove_file(&archive);
     return Err(format!(
       "{}: Java {major}",
@@ -212,11 +215,19 @@ async fn install_archive(
   let _ = fs::remove_dir_all(&staging);
   fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-  let extracted = if name.ends_with(".zip") {
-    extract_zip(&archive, &staging)
-  } else {
-    extract_tar_gz(&archive, &staging)
-  };
+  // Unpacking a JRE blocks for seconds; keep it off the async runtime.
+  let archive_path = archive.clone();
+  let staging_path = staging.clone();
+  let is_zip = name.ends_with(".zip");
+  let extracted = tauri::async_runtime::spawn_blocking(move || {
+    if is_zip {
+      extract_zip(&archive_path, &staging_path)
+    } else {
+      extract_tar_gz(&archive_path, &staging_path)
+    }
+  })
+  .await
+  .map_err(|e| e.to_string())?;
 
   if let Err(error) = extracted {
     let _ = fs::remove_dir_all(&staging);
@@ -277,21 +288,21 @@ fn extract_zip(archive: &Path, target: &Path) -> Result<(), String> {
       continue;
     }
 
-    let name = entry.name().to_string();
-    let Some((_, relative)) = name.split_once('/') else {
+    // `enclosed_name` rejects absolute paths and `..`; dropping its first
+    // component removes the single top-level directory of the archive.
+    let Some(enclosed) = entry.enclosed_name() else {
       continue;
     };
 
-    if relative.is_empty() {
+    let mut components = enclosed.components();
+    components.next();
+    let relative = components.as_path();
+
+    if relative.as_os_str().is_empty() {
       continue;
     }
 
     let destination = target.join(relative);
-
-    // Archives come from the network; never let an entry escape the JRE dir.
-    if !destination.starts_with(target) {
-      continue;
-    }
 
     if let Some(parent) = destination.parent() {
       fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -391,6 +402,34 @@ mod tests {
     extract_zip(&archive, &out).unwrap();
 
     assert!(out.join("bin/java.exe").is_file());
+    let _ = std::fs::remove_dir_all(&base);
+  }
+
+  #[test]
+  fn zip_entries_cannot_escape_the_target() {
+    let base = std::env::temp_dir().join(format!("fasberry-jre-slip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let archive = base.join("evil.zip");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    writer
+      .start_file("jdk-21/bin/java", zip::write::SimpleFileOptions::default())
+      .unwrap();
+    writer.write_all(b"java").unwrap();
+    writer
+      .start_file("jdk-21/../../../escaped.txt", zip::write::SimpleFileOptions::default())
+      .unwrap();
+    writer.write_all(b"evil").unwrap();
+    writer.finish().unwrap();
+
+    let out = base.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    extract_zip(&archive, &out).unwrap();
+
+    assert!(out.join("bin/java").is_file());
+    assert!(!base.join("escaped.txt").exists());
+    assert!(!base.parent().unwrap().join("escaped.txt").exists());
     let _ = std::fs::remove_dir_all(&base);
   }
 }

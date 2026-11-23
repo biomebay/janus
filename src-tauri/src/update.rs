@@ -92,8 +92,6 @@ pub fn spawn_startup_check(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-  use super::*;
-
   /// Tauri deserializes the plugin section on startup and a missing section used
   /// to abort the app: `pubkey` has no serde default, so `null` did not parse.
   #[test]

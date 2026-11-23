@@ -1,4 +1,4 @@
-use crate::common::{ensure_not_cancelled, get_game_dir, read_json, verify_sha256, CANCEL, Progress};
+use crate::common::{ensure_not_cancelled, get_game_dir, read_json, Job, Progress};
 use crate::mojang::{
   artifact_path, library_allowed, native_artifact, AssetIndexFile, VersionManifest,
 };
@@ -293,19 +293,9 @@ struct PidRecord {
   started_at: Option<String>,
 }
 
-fn pid_alive(pid: u32) -> bool {
-  let mut system = sysinfo::System::new();
-
-  system.refresh_processes(
-    sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
-    true,
-  );
-
-  system.process(sysinfo::Pid::from_u32(pid)).is_some()
-}
-
-/// Birth time of the process: guards against a recycled PID being mistaken for
-/// the game after a launcher restart.
+/// Birth time of a live process, or `None` once it is gone. One refresh covers
+/// both the liveness check and the PID-reuse guard; `game_status` is polled, so
+/// a second full scan here would be wasted work.
 fn process_start_token(pid: u32) -> Option<String> {
   let mut system = sysinfo::System::new();
 
@@ -317,6 +307,10 @@ fn process_start_token(pid: u32) -> Option<String> {
   system
     .process(sysinfo::Pid::from_u32(pid))
     .map(|process| process.start_time().to_string())
+}
+
+fn pid_alive(pid: u32) -> bool {
+  process_start_token(pid).is_some()
 }
 
 /// Removes the pid file only when it still points at `pid`: a finished game
@@ -344,18 +338,16 @@ pub(crate) fn running_pid() -> Option<u32> {
   let game_dir = get_game_dir();
   let record = read_pid_record(&game_dir)?;
 
-  if !pid_alive(record.pid) {
+  let Some(token) = process_start_token(record.pid) else {
     let _ = fs::remove_file(pid_file(&game_dir));
     return None;
-  }
+  };
 
   if let Some(stored) = record.started_at {
-    if let Some(current) = process_start_token(record.pid) {
-      if current != stored {
-        crate::diag::warn(format!("pid {} now belongs to another process, ignoring", record.pid));
-        let _ = fs::remove_file(pid_file(&game_dir));
-        return None;
-      }
+    if token != stored {
+      crate::diag::warn(format!("pid {} now belongs to another process, ignoring", record.pid));
+      let _ = fs::remove_file(pid_file(&game_dir));
+      return None;
     }
   }
 
@@ -382,7 +374,7 @@ pub fn game_status() -> Option<u32> {
 pub fn kill_game(app: AppHandle) -> Result<(), String> {
   // A launch may still be downloading/installing: cancel it as well, otherwise
   // the game starts right after the player pressed "Выйти из игры".
-  crate::common::request_cancel();
+  Job::Play.request();
 
   let Some(pid) = running_pid() else {
     let _ = app.emit("game-exited", 0u32);
@@ -454,7 +446,7 @@ fn ensure_single_instance(game_dir: &Path) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn cancel_play() -> Result<(), String> {
-  crate::common::request_cancel();
+  Job::Play.request();
   Ok(())
 }
 
@@ -464,6 +456,7 @@ async fn install_client(
   game_dir: &Path,
   runtime: &RuntimeDescriptor,
   paths: &RuntimePaths,
+  job: Job,
 ) -> Result<VersionManifest, String> {
   crate::diag::info("stage: client");
   paths.ensure()?;
@@ -473,7 +466,15 @@ async fn install_client(
   if let Ok(manifest) = read_json::<VersionManifest>(&paths.version_json) {
     let artifact = &manifest.downloads.client;
 
-    if crate::common::verify_sha1_opt(&paths.client, artifact.sha1.as_deref()) {
+    let installed = match artifact.sha1.as_deref() {
+      Some(expected) => {
+        paths.client.exists()
+          && crate::common::verify_sha1_async(paths.client.clone(), expected.to_string()).await
+      }
+      None => paths.client.exists(),
+    };
+
+    if installed {
       return Ok(manifest);
     }
   }
@@ -485,7 +486,7 @@ async fn install_client(
     serde_json::to_vec_pretty(&serde_json::json!({ "runtime": runtime })).unwrap_or_default(),
   );
 
-  let index = fetch_version_index(app, game_dir).await?;
+  let index = fetch_version_index(app, game_dir, job).await?;
   let entry = index
     .versions
     .iter()
@@ -498,7 +499,7 @@ async fn install_client(
       )
     })?;
 
-  let text = with_retry(app, crate::tr!("Манифест версии", "Version manifest"), || {
+  let text = with_retry(app, crate::tr!("Манифест версии", "Version manifest"), Some(job), || {
     let url = entry.url.clone();
     Box::pin(async move {
       let response = crate::common::http_get(&url).await?;
@@ -523,13 +524,22 @@ async fn install_client(
 
   let artifact = &manifest.downloads.client;
 
-  if !crate::common::verify_sha1_opt(&paths.client, artifact.sha1.as_deref()) {
+  let client_ready = match artifact.sha1.as_deref() {
+    Some(expected) => {
+      paths.client.exists()
+        && crate::common::verify_sha1_async(paths.client.clone(), expected.to_string()).await
+    }
+    None => paths.client.exists(),
+  };
+
+  if !client_ready {
     let mut progress = Progress::new(app, "download-progress", crate::tr!("Загрузка клиента Minecraft…", "Downloading the Minecraft client…"), 2.0, 12.0);
 
     download_verified(
       app,
       &artifact.url,
       &paths.client,
+      job,
       artifact.sha1.as_deref(),
       Some(&mut progress),
     )
@@ -544,8 +554,8 @@ fn version_cache_path(game_dir: &Path) -> PathBuf {
   game_dir.join("logs").join("versions.cache.json")
 }
 
-async fn fetch_version_index(app: &AppHandle, game_dir: &Path) -> Result<VersionIndex, String> {
-  let fetched = with_retry(app, crate::tr!("Индекс версий Mojang", "Mojang version index"), || {
+async fn fetch_version_index(app: &AppHandle, game_dir: &Path, job: Job) -> Result<VersionIndex, String> {
+  let fetched = with_retry(app, crate::tr!("Индекс версий Mojang", "Mojang version index"), Some(job), || {
     Box::pin(async {
       let response = crate::common::http_get(VERSION_INDEX_URL).await?;
       response
@@ -595,6 +605,7 @@ async fn install_loader(
   game_dir: &Path,
   runtime: &RuntimeDescriptor,
   paths: &RuntimePaths,
+  job: Job,
 ) -> Result<Option<LoaderProfile>, String> {
   if runtime.is_vanilla() {
     let _ = fs::remove_file(&paths.loader_json);
@@ -621,7 +632,7 @@ async fn install_loader(
       };
 
       let url = format!("{base}/{}/{version}/profile/json", runtime.minecraft);
-      let fetched = with_retry(app, "Loader profile", || {
+      let fetched = with_retry(app, "Loader profile", Some(job), || {
         let url = url.clone();
         Box::pin(async move {
           let response = crate::common::http_get(&url).await?;
@@ -644,7 +655,7 @@ async fn install_loader(
   let total = profile.libraries.len().max(1);
 
   for (index, library) in profile.libraries.iter().enumerate() {
-    ensure_not_cancelled()?;
+    ensure_not_cancelled(job)?;
     emit(app, format!("Loader: {}/{total}", index + 1), 12.0 + ((index + 1) as f64 / total as f64) * 4.0);
 
     let Some(relative) = maven_path(&library.name) else { continue };
@@ -657,7 +668,7 @@ async fn install_loader(
     let base = library.url.clone().unwrap_or_else(|| "https://maven.fabricmc.net/".to_string());
     let url = format!("{}/{relative}", base.trim_end_matches('/'));
 
-    download_verified(app, &url, &path, None, None).await?;
+    download_verified(app, &url, &path, job, None, None).await?;
   }
 
   Ok(Some(profile))
@@ -665,7 +676,7 @@ async fn install_loader(
 
 /// `authlib-injector` is a JVM agent, not a library: the game loads it with
 /// `-javaagent` and it rewrites the session server calls to our API.
-async fn install_authlib(app: &AppHandle, game_dir: &Path) -> Result<PathBuf, String> {
+async fn install_authlib(app: &AppHandle, game_dir: &Path, job: Job) -> Result<PathBuf, String> {
   let relative = format!("libraries/authlib-injector-{AUTHLIB_VERSION}.jar");
   let path = game_dir.join(&relative);
 
@@ -674,7 +685,7 @@ async fn install_authlib(app: &AppHandle, game_dir: &Path) -> Result<PathBuf, St
   }
 
   emit(app, crate::tr!("Подготовка авторизации…", "Preparing authentication…"), 16.0);
-  download_verified(app, AUTHLIB_URL, &path, Some(AUTHLIB_SHA1), None).await?;
+  download_verified(app, AUTHLIB_URL, &path, job, Some(AUTHLIB_SHA1), None).await?;
 
   Ok(path)
 }
@@ -687,6 +698,7 @@ async fn install_libraries(
   game_dir: &Path,
   manifest: &VersionManifest,
   paths: &RuntimePaths,
+  job: Job,
 ) -> Result<(), String> {
   crate::diag::info("stage: libraries");
   let natives_dir = &paths.natives;
@@ -714,7 +726,7 @@ async fn install_libraries(
   let total = jars.len() + len_safe(&natives);
 
   for (index, (url, path, sha1)) in jars.iter().enumerate() {
-    ensure_not_cancelled()?;
+    ensure_not_cancelled(job)?;
 
     // An existing jar is only trusted when its hash matches: a truncated
     // download from an earlier run otherwise stays forever.
@@ -726,7 +738,7 @@ async fn install_libraries(
       let _ = fs::remove_file(path);
     }
 
-    download_verified(app, url, path, sha1.as_deref(), None).await?;
+    download_verified(app, url, path, job, sha1.as_deref(), None).await?;
     if index % 10 == 0 || index + 1 == jars.len() {
       emit(
         app,
@@ -737,7 +749,7 @@ async fn install_libraries(
   }
 
   for (url, path, name, sha1) in &natives {
-    ensure_not_cancelled()?;
+    ensure_not_cancelled(job)?;
 
     if path.exists() {
       if sha1.as_deref().map_or(true, |expected| crate::common::verify_sha1(path, expected)) {
@@ -748,7 +760,7 @@ async fn install_libraries(
       let _ = fs::remove_file(path);
     }
 
-    download_verified(app, url, path, sha1.as_deref(), None).await?;
+    download_verified(app, url, path, job, sha1.as_deref(), None).await?;
     extract_natives(path, natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
   }
 
@@ -794,8 +806,8 @@ fn manifest_cache_path() -> PathBuf {
   crate::common::get_game_dir().join("logs").join("manifest.cache.json")
 }
 
-async fn fetch_content_manifest(app: &AppHandle) -> Result<ContentManifest, String> {
-  let fetched = fetch_content_manifest_live(app).await;
+async fn fetch_content_manifest(app: &AppHandle, job: Option<Job>) -> Result<ContentManifest, String> {
+  let fetched = fetch_content_manifest_live(app, job).await;
 
   let cache = manifest_cache_path();
 
@@ -824,8 +836,8 @@ async fn fetch_content_manifest(app: &AppHandle) -> Result<ContentManifest, Stri
   }
 }
 
-async fn fetch_content_manifest_live(app: &AppHandle) -> Result<ContentManifest, String> {
-  with_retry(app, crate::tr!("Манифест контента", "Content manifest"), || Box::pin(async {
+async fn fetch_content_manifest_live(app: &AppHandle, job: Option<Job>) -> Result<ContentManifest, String> {
+  with_retry(app, crate::tr!("Манифест контента", "Content manifest"), job, || Box::pin(async {
     let response = crate::common::http_get(&content_manifest_url()).await?;
 
     if response.status().as_u16() == 401 {
@@ -913,11 +925,12 @@ async fn sync_content(
   game_dir: &Path,
   server: Option<&str>,
   minecraft: &str,
+  job: Job,
 ) -> Result<ContentManifest, String> {
   crate::diag::info("stage: content");
   emit(app, crate::tr!("Проверка файлов…", "Checking files…"), 33.0);
 
-  let manifest = fetch_content_manifest(app).await?;
+  let manifest = fetch_content_manifest(app, Some(job)).await?;
   let mut state = read_content_state(game_dir);
 
   let files: Vec<ContentFile> = manifest
@@ -954,7 +967,7 @@ async fn sync_content(
   let total = files.len().max(1);
 
   for (index, file) in files.iter().enumerate() {
-    ensure_not_cancelled()?;
+    ensure_not_cancelled(job)?;
 
     let local = game_dir.join(&file.path);
 
@@ -965,7 +978,7 @@ async fn sync_content(
       }
     }
 
-    if verify_sha256(&local, &file.hash) {
+    if crate::common::verify_sha256_async(local.clone(), file.hash.clone()).await {
       if let Some(stamp) = file_stamp(&local) {
         state.files.insert(file.path.clone(), stamp);
       }
@@ -981,8 +994,8 @@ async fn sync_content(
       let target = local.clone();
       let current = url.clone();
 
-      match with_retry(app, &format!("{} {}", crate::tr!("Файл", "File"), file.path), || Box::pin(async {
-        crate::common::download_file(&current, &target, None).await
+      match with_retry(app, &format!("{} {}", crate::tr!("Файл", "File"), file.path), Some(job), || Box::pin(async {
+        crate::common::download_file(&current, &target, job, None).await
       }))
       .await
       {
@@ -994,7 +1007,7 @@ async fn sync_content(
           last_error = Some(error);
 
           if attempt == 0 {
-            if let Ok(fresh) = fetch_content_manifest(app).await {
+            if let Ok(fresh) = fetch_content_manifest(app, Some(job)).await {
               if let Some(entry) = fresh.files.iter().find(|item| item.path == file.path) {
                 url = entry.url.clone();
               }
@@ -1008,7 +1021,7 @@ async fn sync_content(
       return Err(error);
     }
 
-    if !verify_sha256(&local, &file.hash) {
+    if !crate::common::verify_sha256_async(local.clone(), file.hash.clone()).await {
       return Err(format!("{}: {}", file.path, crate::tr!("хэш не совпал", "hash mismatch")));
     }
 
@@ -1069,8 +1082,12 @@ async fn sync_content(
   Ok(manifest)
 }
 
+/// A few missing objects (skins, sounds) do not stop the client, but a broken
+/// CDN should fail the launch instead of silently shipping a stripped game.
+const MAX_SKIPPED_ASSETS: usize = 5;
+
 /// Step 5: vanilla assets (objects) for the asset index declared in the manifest.
-async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionManifest) -> Result<(), String> {
+async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionManifest, job: Job) -> Result<(), String> {
   crate::diag::info("stage: assets");
   let index = &manifest.asset_index;
 
@@ -1087,21 +1104,26 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
   // The index is immutable per version; a cached file with the manifest hash is
   // reused instead of downloading it on every launch.
   let cached = index_path.is_file()
-    && index
-      .sha1
-      .as_deref()
-      .map_or(true, |expected| crate::common::verify_sha1(&index_path, expected));
+    && match index.sha1.as_deref() {
+      Some(expected) => {
+        crate::common::verify_sha1_async(index_path.clone(), expected.to_string()).await
+      }
+      None => true,
+    };
 
   let text = if cached {
     fs::read_to_string(&index_path).map_err(|e| e.to_string())?
   } else {
-    let text = with_retry(app, crate::tr!("Индекс ассетов", "Asset index"), || Box::pin(async {
+    let text = with_retry(app, crate::tr!("Индекс ассетов", "Asset index"), Some(job), || Box::pin(async {
       let response = crate::common::http_get(&index.url).await?;
       response.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
     }))
     .await?;
 
-    fs::create_dir_all(index_path.parent().unwrap()).map_err(|e| e.to_string())?;
+    let parent = index_path
+      .parent()
+      .ok_or_else(|| crate::tr!("Некорректный путь индекса ассетов", "Invalid asset index path").to_string())?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     fs::write(&index_path, &text).map_err(|e| e.to_string())?;
     text
   };
@@ -1110,9 +1132,10 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
   let total = parsed.objects.len().max(1);
 
   let mut done = 0usize;
+  let mut skipped = 0usize;
 
   for object in parsed.objects.values() {
-    ensure_not_cancelled()?;
+    ensure_not_cancelled(job)?;
 
     // The index comes from Mojang over the network; a malformed hash used to
     // panic here (panic = abort kills the whole launcher).
@@ -1136,9 +1159,19 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
     // on disk keeps the classic layout /<prefix>/<hash-without-prefix>.
     let url = format!("https://resources.download.minecraft.net/{prefix}/{}", object.hash);
 
-    // A single missing object must not abort the whole launch: log it and move on.
-    if let Err(error) = download_verified(app, &url, &path, Some(&object.hash), None).await {
+    // A handful of missing objects (skins, sounds) is tolerable; a broken CDN
+    // fails the launch below instead of silently shipping a stripped game.
+    if let Err(error) = download_verified(app, &url, &path, job, Some(&object.hash), None).await {
+      skipped += 1;
       crate::diag::warn(format!("asset skipped: {error}"));
+
+      if skipped >= MAX_SKIPPED_ASSETS {
+        return Err(format!(
+          "{}: {skipped}/{total}",
+          crate::tr!("Не удалось скачать ресурсы игры", "Failed to download the game assets")
+        ));
+      }
+
       continue;
     }
 
@@ -1210,6 +1243,25 @@ fn build_classpath(
       .collect::<Vec<_>>()
       .join(if cfg!(windows) { ";" } else { ":" }),
   )
+}
+
+/// Removes the generated hosts file on every exit path. The JVM reads it at
+/// startup; the successful path disarms the guard and schedules the removal,
+/// so a failed or cancelled launch cannot leave the join ticket in `logs/`.
+struct HostsGuard(Option<PathBuf>);
+
+impl HostsGuard {
+  fn disarm(&mut self) -> Option<PathBuf> {
+    self.0.take()
+  }
+}
+
+impl Drop for HostsGuard {
+  fn drop(&mut self) {
+    if let Some(path) = self.0.take() {
+      let _ = fs::remove_file(path);
+    }
+  }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1290,17 +1342,17 @@ fn launch_game(
     crate::diag::info(format!("mods: {} jar(s) for this launch", mods.len()));
   }
 
-  let (target, hosts_file) = {
+  let (target, mut hosts_file) = {
     let (hosts, host) = prepare_server_hosts(game_dir, server, ticket)?;
 
     // A wildcard record (`*.play.example`) makes the ticket host resolve on its
     // own; only then is the JVM hosts file omitted, which restores normal DNS
     // for skins and mods.
-    if let Some(path) = &hosts {
+    if let Some(path) = hosts.as_deref() {
       command.arg(format!("-Djdk.net.hosts.file={}", path.display()));
     }
 
-    (format!("{host}:25565"), hosts)
+    (format!("{host}:25565"), HostsGuard(hosts))
   };
 
   // These are game arguments and must come after the main class: passing them
@@ -1365,7 +1417,7 @@ fn launch_game(
     .map_err(|e| format!("{}: {e}", crate::tr!("Не удалось запустить игру (нужен Java 17+ в PATH)", "Failed to start the game (Java 17+ is required)")))?;
 
   // The player may have cancelled while the pipeline was still running.
-  if CANCEL.load(Ordering::Relaxed) {
+  if Job::Play.cancelled() {
     let _ = child.kill();
     let _ = child.wait();
     return Err(crate::tr!("Запуск отменён", "Launch cancelled").into());
@@ -1382,7 +1434,7 @@ fn launch_game(
 
   // The hosts file carries the join ticket in the host name; the JVM has read
   // it by now, so it must not stay on disk for whoever opens logs/.
-  if let Some(path) = hosts_file {
+  if let Some(path) = hosts_file.disarm() {
     std::thread::spawn(move || {
       std::thread::sleep(std::time::Duration::from_secs(15));
       let _ = fs::remove_file(path);
@@ -1633,7 +1685,7 @@ pub struct ContentOverview {
 #[tauri::command]
 pub async fn content_overview(app: AppHandle) -> Result<ContentOverview, String> {
   let game_dir = get_game_dir();
-  let manifest = fetch_content_manifest(&app).await?;
+  let manifest = fetch_content_manifest(&app, None).await?;
   let state = read_content_state(&game_dir);
   let mut bundles = std::collections::HashMap::new();
 
@@ -1833,7 +1885,7 @@ pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, 
   // double click would otherwise run two installers over the same files.
   let _launch = begin_launch()?;
 
-  CANCEL.store(false, Ordering::Relaxed);
+  Job::Play.reset();
   let ram_mb = clamp_ram(ram_mb.unwrap_or(4096).clamp(1024, 16 * 1024));
 
   let server = server
@@ -1847,7 +1899,7 @@ pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, 
 
   match run_play(&app, &nickname, ram_mb, server.as_deref()).await {
     Ok(()) => Ok(()),
-    Err(_) if crate::common::is_cancelled() => {
+    Err(_) if Job::Play.cancelled() => {
       // Stopping is a user action, not a failure: no error line in the log and
       // no "see the log" suffix, the UI shows a neutral notice instead.
       crate::diag::info("play_action cancelled by the player");
@@ -2128,10 +2180,10 @@ pub fn prefetch_status() -> std::collections::HashMap<String, PrefetchState> {
   prefetch_states()
 }
 
-/// Stops a background prefetch. The next Play resets the flag itself.
+/// Stops a background prefetch without touching a running launch.
 #[tauri::command]
 pub fn cancel_prefetch() {
-  crate::common::request_cancel();
+  Job::Prefetch.request();
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -2170,8 +2222,8 @@ pub async fn prefetch(app: AppHandle, server: Option<String>) -> Result<Prefetch
     }
   }
 
-  // A previous Play may have left the cancel flag set.
-  crate::common::reset_cancel();
+  // A previous prefetch may have left its flag set.
+  Job::Prefetch.reset();
 
   set_prefetch(
     &key,
@@ -2219,6 +2271,7 @@ pub async fn prefetch(app: AppHandle, server: Option<String>) -> Result<Prefetch
 }
 
 async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) -> Result<(), String> {
+  let job = Job::Prefetch;
   let paths = RuntimePaths::new(game_dir, &target.runtime);
 
   crate::diag::info(format!(
@@ -2228,21 +2281,21 @@ async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) 
   ));
 
   let _install = install_lock().lock().await;
-  ensure_not_cancelled()?;
+  ensure_not_cancelled(job)?;
 
   emit_prefetch(app, &target.server, format!("{}: {}", crate::tr!("Клиент", "Client"), target.runtime.minecraft), 5.0);
-  let manifest = install_client(app, game_dir, &target.runtime, &paths).await?;
-  install_loader(app, game_dir, &target.runtime, &paths).await?;
-  install_libraries(app, game_dir, &manifest, &paths).await?;
-  ensure_not_cancelled()?;
+  let manifest = install_client(app, game_dir, &target.runtime, &paths, job).await?;
+  install_loader(app, game_dir, &target.runtime, &paths, job).await?;
+  install_libraries(app, game_dir, &manifest, &paths, job).await?;
+  ensure_not_cancelled(job)?;
 
   emit_prefetch(app, &target.server, format!("Java {}", target.runtime.java_major), 45.0);
-  crate::java::ensure_jre(app, game_dir, target.runtime.java_major, 45.0, 52.0).await?;
-  ensure_not_cancelled()?;
+  crate::java::ensure_jre(app, game_dir, target.runtime.java_major, 45.0, 52.0, job).await?;
+  ensure_not_cancelled(job)?;
 
   emit_prefetch(app, &target.server, crate::tr!("Проверка файлов…", "Checking files…"), 55.0);
-  let content = sync_content(app, game_dir, Some(&target.server), &target.runtime.minecraft).await?;
-  install_assets(app, game_dir, &manifest).await?;
+  let content = sync_content(app, game_dir, Some(&target.server), &target.runtime.minecraft, job).await?;
+  install_assets(app, game_dir, &manifest, job).await?;
   enforce_client_mod(game_dir, target, &content)?;
 
   emit_prefetch(app, &target.server, crate::tr!("Ресурс-пак…", "Resource pack…"), 90.0);
@@ -2262,6 +2315,7 @@ async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) 
 }
 
 async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&str>) -> Result<(), String> {
+  let job = Job::Play;
   let game_dir = get_game_dir();
   ensure_single_instance(&game_dir)?;
 
@@ -2286,15 +2340,15 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   let (manifest, loader, java, mods) = {
     let _install = install_lock().lock().await;
 
-    let manifest = install_client(app, &game_dir, runtime, &paths).await?;
-    let loader = install_loader(app, &game_dir, runtime, &paths).await?;
-    install_libraries(app, &game_dir, &manifest, &paths).await?;
+    let manifest = install_client(app, &game_dir, runtime, &paths, job).await?;
+    let loader = install_loader(app, &game_dir, runtime, &paths, job).await?;
+    install_libraries(app, &game_dir, &manifest, &paths, job).await?;
 
     emit(app, format!("Java {}", runtime.java_major), 33.0);
-    let java = crate::java::ensure_jre(app, &game_dir, runtime.java_major, 33.0, 36.0).await?;
+    let java = crate::java::ensure_jre(app, &game_dir, runtime.java_major, 33.0, 36.0, job).await?;
 
-    let content = sync_content(app, &game_dir, server, &target.runtime.minecraft).await?;
-    install_assets(app, &game_dir, &manifest).await?;
+    let content = sync_content(app, &game_dir, server, &target.runtime.minecraft, job).await?;
+    install_assets(app, &game_dir, &manifest, job).await?;
     enforce_client_mod(&game_dir, &target, &content)?;
 
     emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
@@ -2309,7 +2363,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
     (manifest, loader, java, mods)
   };
 
-  let authlib = install_authlib(app, &game_dir).await?;
+  let authlib = install_authlib(app, &game_dir, job).await?;
 
   // The proxy only accepts logins that carry a ticket issued to this account,
   // so the launch must not start without one.

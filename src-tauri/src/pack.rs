@@ -93,7 +93,7 @@ fn read_meta(path: &std::path::Path) -> Option<PackMeta> {
 }
 
 async fn fetch_manifest(app: &AppHandle) -> Result<Manifest, String> {
-  crate::retry::with_retry(app, crate::tr!("Манифест контента", "Content manifest"), || Box::pin(async {
+  crate::retry::with_retry(app, crate::tr!("Манифест контента", "Content manifest"), Some(crate::common::Job::Pack), || Box::pin(async {
     let response = crate::common::http_get(&content_manifest_url()).await?;
 
     if response.status().as_u16() == 401 {
@@ -230,9 +230,9 @@ pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCh
 /// stores local meta and registers the pack as active.
 #[tauri::command]
 pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackMeta, String> {
-  // The player may have quit the game (which raises the stop flag) or cancelled
-  // a launch; a pack update is a new job and must not inherit that.
-  crate::common::reset_cancel();
+  // A pack update is its own job: an earlier launch or prefetch stop must not
+  // leak into it.
+  crate::common::Job::Pack.reset();
 
   let server = server
     .map(|value| value.trim().to_ascii_lowercase())
@@ -254,11 +254,11 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
   for attempt in 1..=crate::retry::ATTEMPTS {
     let mut progress = Progress::new(&app, "pack-progress", crate::tr!("Загрузка ресурс-пака…", "Downloading the resource pack…"), 0.0, 100.0);
 
-    if let Err(error) = download_file(&remote.url, &target, Some(&mut progress)).await {
+    if let Err(error) = download_file(&remote.url, &target, crate::common::Job::Pack, Some(&mut progress)).await {
       if attempt == crate::retry::ATTEMPTS {
         return Err(error);
       }
-    } else if verify_sha256(&target, &remote.sha256) {
+    } else if crate::common::verify_sha256_async(target.clone(), remote.sha256.clone()).await {
       downloaded = true;
       break;
     }
