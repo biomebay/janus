@@ -78,6 +78,10 @@ export const $app = atom(null, "app").pipe(
       // The route is set before the ready flag: flipping ready re-renders the
       // router synchronously, and doing it the other way round shows the main
       // screen for a frame on the first launch.
+      // A deep link (`/news`) must survive the session restore; the launcher
+      // only has the main screen and news, so anything else lands on `/`.
+      const startPath = window.location.pathname === '/news' ? '/news' : '/'
+
       const ready = (path: string) => {
         window.history.replaceState({}, '', path)
         $authReady(ctx, true)
@@ -85,7 +89,7 @@ export const $app = atom(null, "app").pipe(
 
       const fallback = () => {
         if (localStorage.getItem("isAuthed")) {
-          ready('/')
+          ready(startPath)
           $app.initFirstQueries(ctx)
           return
         }
@@ -99,7 +103,7 @@ export const $app = atom(null, "app").pipe(
           if (session?.debug) $settings.debug(ctx, true)
 
           if (session) {
-            ready('/')
+            ready(startPath)
             $app.initFirstQueries(ctx)
             return
           }

@@ -17,7 +17,7 @@ export const MainLayout: ParentComponent = (props) => {
     <>
       <Background imgUrl={bgImg().url} />
       <AppHeader />
-      <main class="flex flex-col gap-12 top-2 py-6 items-center w-full min-h-0 relative px-4 z-2 h-full overflow-hidden">
+      <main class="flex flex-col flex-1 gap-12 py-6 items-center w-full min-h-0 relative px-4 z-2 overflow-hidden">
         {props.children}
       </main>
     </>

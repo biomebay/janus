@@ -137,23 +137,25 @@ export const Auth = () => {
   const variant = useAtomAccessor($authState.variant)
 
   return (
-    <div data-tauri-drag-region class="flex items-center relative h-full justify-center w-full">
+    <div data-tauri-drag-region class="relative flex h-full w-full flex-col">
       <Background imgUrl={BASE_BACKGROUND_IMG} />
       {/* No MainLayout on this route, so the window controls live here. */}
       <AppHeader />
-      <div class="flex flex-col items-center bg-neutral-900 gap-8 px-4 py-10 rounded-xl w-[50%] rounded-xl">
-        <Switch fallback={<div>{m.auth_variant_missing()}</div>}>
-          <Match when={variant() === 'basic'}>
-            <AuthBasicForm />
-          </Match>
-          <Match when={variant() === 'qr'}>
-            <AuthQR />
-          </Match>
-          <Match when={variant() === 'game'}>
-            <AuthGame />
-          </Match>
-        </Switch>
-        <AuthVariants />
+      <div class="relative z-2 flex min-h-0 flex-1 items-center justify-center px-4 py-6">
+        <div class="flex w-[50%] flex-col items-center gap-8 rounded-xl bg-neutral-900 px-4 py-10">
+          <Switch fallback={<div>{m.auth_variant_missing()}</div>}>
+            <Match when={variant() === 'basic'}>
+              <AuthBasicForm />
+            </Match>
+            <Match when={variant() === 'qr'}>
+              <AuthQR />
+            </Match>
+            <Match when={variant() === 'game'}>
+              <AuthGame />
+            </Match>
+          </Switch>
+          <AuthVariants />
+        </div>
       </div>
     </div>
   )

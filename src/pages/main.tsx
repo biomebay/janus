@@ -315,7 +315,7 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
     <button
       type="button"
       disabled={!props.available || locked()}
-      class="flex flex-col group border-2 cursor-pointer relative overflow-hidden rounded-xl h-36 transition-colors"
+      class="flex shrink-0 flex-col group border-2 cursor-pointer relative overflow-hidden rounded-xl h-36 w-full transition-colors"
       onClick={handleSelect}
       classList={{
         'border-white/80': isSelected(),
@@ -323,7 +323,7 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
         'cursor-not-allowed opacity-60': !props.available || locked()
       }}
     >
-      <div class="h-18 overflow-hidden w-full">
+      <div class="flex-1 min-h-0 overflow-hidden w-full">
         <img
           src={props.thumbnail}
           alt={props.fullname}
@@ -350,11 +350,11 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
         </span>
       </Show>
 
-      <div class="flex flex-col p-2 items-start justify-center w-full bg-black h-18">
-        <p class="font-semibold">
+      <div class="flex shrink-0 flex-col p-2 items-start justify-center w-full bg-black">
+        <p class="w-full truncate font-semibold">
           {props.fullname}
         </p>
-        <p class="font-medium">
+        <p class="w-full truncate font-medium">
           {installing()
             ? m.main_preparing_percent({ percent: String(percent()) })
             : props.available

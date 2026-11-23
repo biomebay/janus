@@ -81,25 +81,25 @@ const UserBadge = () => {
   if (!nickname) return null;
 
   return (
-    <div class="flex items-center gap-2 bg-white/10 rounded-xl pl-1 pr-3 py-1 pointer-events-none">
+    <div class="flex min-w-0 items-center gap-2 bg-white/10 rounded-xl pl-1 pr-3 py-1 pointer-events-none">
       <Show
         when={avatar}
         fallback={
-          <div class="size-6 rounded-lg bg-neutral-600 flex items-center justify-center text-xs font-semibold uppercase">
+          <div class="flex size-6 shrink-0 items-center justify-center rounded-lg bg-neutral-600 text-xs font-semibold uppercase">
             {nickname.slice(0, 1)}
           </div>
         }
       >
-        <img src={avatar} alt="" class="size-6 rounded-lg object-cover" />
+        <img src={avatar} alt="" class="size-6 shrink-0 rounded-lg object-cover" />
       </Show>
-      <p class="text-white text-sm font-semibold select-none leading-5">{nickname}</p>
+      <p class="min-w-0 truncate text-white text-sm font-semibold select-none leading-5">{nickname}</p>
     </div>
   );
 }
 
 const SystemEnd = () => {
   return (
-    <div class="flex bg-white/10 rounded-xl overflow-hidden items-center justify-between *:last:bg-red-700 *:last:hover:bg-red-800">
+    <div class="flex shrink-0 bg-white/10 rounded-xl overflow-hidden items-center justify-between *:last:bg-red-700 *:last:hover:bg-red-800">
       <For each={SYSTEM_ACTIONS}>
         {(action) => <SystemButton label={action.label} event={action.event} />}
       </For>
@@ -112,14 +112,14 @@ export const AppHeader = () => {
     <header class="relative flex items-end justify-between w-full px-4 sticky min-h-14 z-51">
       <div data-tauri-drag-region class="absolute inset-0 z-0" />
       <div class="relative z-10 flex w-full justify-between items-end h-full pointer-events-none">
-        <div class="flex h-full z-10 select-none w-1/3 items-end gap-2">
-          <img src="/favicon.ico" width={40} height={40} alt="" class="min-w-10 w-10 max-h-10 min-h-10" />
+        <div class="flex h-full z-10 min-w-0 select-none w-1/3 items-end gap-2">
+          <img src="/favicon-96x96.png" width={40} height={40} alt="" class="min-w-10 w-10 max-h-10 min-h-10" />
           <p class="font-[PIXY] leading-6 text-white self-end text-3xl">
             Fasberry
           </p>
         </div>
         <PagesList />
-        <div class='flex items-end justify-end h-full z-60 w-1/3 gap-2'>
+        <div class='flex min-w-0 items-end justify-end h-full z-60 w-1/3 gap-2'>
           <UserBadge />
           <Settings />
           <SystemEnd />
