@@ -1,8 +1,7 @@
-import { listen } from "@tauri-apps/api/event";
 import { Icon } from "../shared/ui/icon";
 import {
-  applyProgress, cancelPlay, $dwnld, $content, $game, $playTarget, $selectedServer, $serverStatus,
-  startPlay, StatusPayload, type ProgressPayload
+  baseBundleKey, cancelPlay, $dwnld, $content, $game, $playTarget, $prefetch, $selectedServer,
+  $serverStatus, serverBundleKey, startPlay, StatusPayload
 } from "../shared/components/main.model";
 import { $pack, $packState, $packUpdating } from "../shared/components/pack.model";
 import { formatBytes, formatEta } from "../shared/lib/format";
@@ -13,10 +12,12 @@ import { NewsListCard } from "./news";
 import { Button } from "../shared/ui/button";
 import { useAtomAccessor } from "../shared/lib/utils";
 import { m } from "../paraglide/messages";
+import { getLocale } from "../paraglide/runtime";
 
 const Play = () => {
   const ctx = useCtx()
   const isDownloading = useAtomAccessor($dwnld.isActive)
+  const cancelling = useAtomAccessor($dwnld.cancelling)
   const gamePid = useAtomAccessor($game.pid)
   const target = useAtomAccessor($playTarget)
 
@@ -59,7 +60,7 @@ const Play = () => {
           </p>
         </Button>
       </Show>
-      <Show when={isDownloading()}>
+      <Show when={isDownloading() && !cancelling()}>
         <Button variant="destructive" class="aspect-square p-0" onClick={() => cancelPlay(ctx)}>
           <Icon name="sprite:player-pause" class="w-6 h-6" />
         </Button>
@@ -95,7 +96,7 @@ const PackRefresh = () => {
 
     const since = installedAt()
     const when = since
-      ? m.main_pack_since({ date: new Date(since * 1000).toLocaleString() })
+      ? m.main_pack_since({ date: new Date(since * 1000).toLocaleString(getLocale()) })
       : ""
 
     if (state.status === "current") return m.main_pack_current({ since: when })
@@ -126,9 +127,48 @@ const PlayButton = () => {
   const ctx = useCtx()
   const isDownloading = useAtomAccessor($dwnld.isActive)
   const contentState = useAtomAccessor($content.state)
+  const target = useAtomAccessor($playTarget)
+  const states = useAtomAccessor($prefetch.states)
+  const messages = useAtomAccessor($prefetch.msg)
+  const percents = useAtomAccessor($prefetch.percent)
+  const servers = useAtomAccessor($serverStatus.fetch.dataAtom)
+
+  // The state that gates the button belongs to the server Play would launch.
+  const currentKey = () =>
+    target() ?? Object.values(states()).find((state) => state.running)?.server ?? null
+  const current = () => {
+    const key = currentKey()
+    return key ? states()[key] : undefined
+  }
+
+  // Locked only while an install is actually running for this server. A missing
+  // entry means the launch will install on demand, not that the UI is stuck.
+  const preparing = () => {
+    const state = current()
+    return state
+      ? state.running || (!state.ready && !state.error)
+      : Object.values(states()).some((state) => state.running)
+  }
+
+  const noServer = () => Boolean(servers()) && !target()
+  const percent = () => {
+    const key = currentKey()
+    return key ? Math.round(percents()[key] ?? 0) : 0
+  }
+  const message = () => {
+    const key = currentKey()
+    return key ? messages()[key] : undefined
+  }
 
   const label = () => {
     if (isDownloading()) return m.main_loading()
+    if (noServer()) return m.main_choose_server()
+    if (preparing()) {
+      const value = percent()
+      return value > 0 && value < 100
+        ? m.main_preparing_percent({ percent: String(value) })
+        : m.main_preparing()
+    }
 
     switch (contentState()) {
       case "missing":
@@ -141,19 +181,25 @@ const PlayButton = () => {
   }
 
   return (
-    <Button
-      onClick={() => startPlay(ctx)}
-      variant="success"
-      disabled={isDownloading()}
-      class="w-60"
-    >
-      <Show when={isDownloading()}>
-        <Icon name="sprite:loader-2" class="w-5 h-5 animate-spin duration-200" />
+    <div class="flex flex-col gap-1 w-60">
+      <Button
+        onClick={() => startPlay(ctx)}
+        variant="success"
+        disabled={isDownloading() || preparing() || noServer()}
+        title={preparing() ? message() : undefined}
+        class="w-full"
+      >
+        <Show when={isDownloading() || preparing()}>
+          <Icon name="sprite:loader-2" class="w-5 h-5 animate-spin duration-200" />
+        </Show>
+        <p class="text-xl text-white font-semibold uppercase">
+          {label()}
+        </p>
+      </Button>
+      <Show when={preparing() && message()}>
+        <p class="text-xs text-gray-400 text-center animate-pulse truncate">{message()}</p>
       </Show>
-      <p class="text-xl text-white font-semibold uppercase">
-        {label()}
-      </p>
-    </Button>
+    </div>
   )
 }
 
@@ -175,23 +221,6 @@ const DownloadResult = () => {
   const received = useAtomAccessor($dwnld.received)
   const total = useAtomAccessor($dwnld.total)
   const bytesPerSecond = useAtomAccessor($dwnld.bytesPerSecond)
-  const ctx = useCtx();
-
-  onMount(() => {
-    let unlisten: (() => void) | undefined;
-
-    async function setupListener() {
-      unlisten = await listen('download-progress', (event) => {
-        applyProgress(ctx, event.payload as ProgressPayload);
-      });
-    }
-
-    setupListener();
-
-    onCleanup(() => {
-      if (unlisten) unlisten();
-    });
-  });
 
   const speed = () => bytesPerSecond()
     ? m.unit_per_second({ value: formatBytes(bytesPerSecond()) })
@@ -257,50 +286,93 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
   const ctx = useCtx();
   const selected = useAtomAccessor($serverStatus.selected);
   const bundles = useAtomAccessor($content.bundles);
+  const states = useAtomAccessor($prefetch.states);
+  const percents = useAtomAccessor($prefetch.percent);
+  const launching = useAtomAccessor($dwnld.isActive);
+  const gamePid = useAtomAccessor($game.pid);
 
-  const contentState = () => bundles()[`server:${props.shortName}`] ?? "ready";
+  const contentState = () => {
+    const minecraft = props.runtime?.minecraft
+    return (
+      bundles()[serverBundleKey(props.shortName, minecraft)] ??
+      bundles()[`server:${props.shortName}`] ??
+      bundles()[baseBundleKey(minecraft)] ??
+      "ready"
+    )
+  };
+  const install = () => states()[props.shortName];
+  const installing = () => install()?.running === true;
+  const failed = () => Boolean(install()?.error);
+  const percent = () => Math.round(percents()[props.shortName] ?? 0);
+  const locked = () => launching() || Boolean(gamePid());
 
   const isSelected = () => selected() === props.shortName;
   const handleSelect = () => {
-    if (props.available) $serverStatus.selected.select(ctx, props.shortName)
+    if (props.available && !locked()) $serverStatus.selected.select(ctx, props.shortName)
   }
 
   return (
     <button
       type="button"
-      disabled={!props.available}
-      class="flex flex-col group border-2 cursor-pointer relative overflow-hidden rounded-xl h-36 transition-colors"
+      disabled={!props.available || locked()}
+      class="flex shrink-0 flex-col group border-2 cursor-pointer relative overflow-hidden rounded-xl h-36 w-full transition-colors"
       onClick={handleSelect}
       classList={{
         'border-white/80': isSelected(),
         'border-white/10': !isSelected(),
-        'cursor-not-allowed opacity-60': !props.available
+        'cursor-not-allowed opacity-60': !props.available || locked()
       }}
     >
-      <div class="h-18 overflow-hidden w-full">
+      <div class="flex-1 min-h-0 overflow-hidden w-full">
         <img
           src={props.thumbnail}
           alt={props.fullname}
-          class="object-cover"
+          class="object-cover h-full w-full"
           classList={{
             'grayscale-0': isSelected(),
             'grayscale': !isSelected()
           }}
         />
       </div>
-      <div class="flex flex-col p-2 items-start justify-center w-full bg-black h-18">
-        <p class="font-semibold">
+
+      <Show when={props.runtime?.minecraft}>
+        <span class="absolute top-1.5 right-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white/80">
+          {props.runtime?.minecraft}
+        </span>
+      </Show>
+
+      <Show when={failed()}>
+        <span
+          class="absolute top-1.5 left-1.5 rounded-md bg-amber-500 px-1 text-xs font-bold text-black"
+          title={install()?.error ?? ""}
+        >
+          !
+        </span>
+      </Show>
+
+      <div class="flex shrink-0 flex-col p-2 items-start justify-center w-full bg-black">
+        <p class="w-full truncate font-semibold">
           {props.fullname}
         </p>
-        <p class="font-medium">
-          {props.available ? m.main_server_players({ count: props.online }) : m.main_server_offline()}
+        <p class="w-full truncate font-medium">
+          {installing()
+            ? m.main_preparing_percent({ percent: String(percent()) })
+            : props.available
+              ? m.main_server_players({ count: props.online })
+              : m.main_server_offline()}
         </p>
-        <Show when={props.available && contentState() !== "ready"}>
+        <Show when={props.available && !installing() && contentState() !== "ready"}>
           <p class="text-xs uppercase text-amber-400">
             {contentState() === "outdated" ? m.main_content_outdated() : m.main_content_missing()}
           </p>
         </Show>
       </div>
+
+      <Show when={installing()}>
+        <div class="absolute bottom-0 left-0 right-0 h-1 bg-white/10">
+          <div class="h-full bg-green-500 transition-all duration-300" style={{ width: `${percent()}%` }} />
+        </div>
+      </Show>
     </button>
   )
 }

@@ -11,27 +11,114 @@ use tauri::{AppHandle, Emitter};
 
 pub const FOLDER_NAME: &str = ".fasberry";
 
-pub static CANCEL: AtomicBool = AtomicBool::new(false);
-
-pub fn is_cancelled() -> bool {
-  CANCEL.load(Ordering::Relaxed)
+/// One cancellable pipeline: a launch, a background prefetch or a pack update.
+/// Each flow owns its flag, so stopping a prefetch cannot abort an active
+/// launch (and the other way round).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+  Play,
+  Prefetch,
+  Pack,
 }
 
-pub fn ensure_not_cancelled() -> Result<(), String> {
-  if is_cancelled() {
-    Err(crate::tr!("Загрузка отменена", "Download cancelled").into())
+static PLAY_CANCEL: AtomicBool = AtomicBool::new(false);
+static PREFETCH_CANCEL: AtomicBool = AtomicBool::new(false);
+static PACK_CANCEL: AtomicBool = AtomicBool::new(false);
+
+impl Job {
+  fn flag(self) -> &'static AtomicBool {
+    match self {
+      Job::Play => &PLAY_CANCEL,
+      Job::Prefetch => &PREFETCH_CANCEL,
+      Job::Pack => &PACK_CANCEL,
+    }
+  }
+
+  pub fn request(self) {
+    self.flag().store(true, Ordering::Relaxed);
+  }
+
+  /// Clears the flag for a job that must not inherit an earlier stop (a pack
+  /// update started after the player quit the game, for example).
+  pub fn reset(self) {
+    self.flag().store(false, Ordering::Relaxed);
+  }
+
+  pub fn cancelled(self) -> bool {
+    self.flag().load(Ordering::Relaxed)
+  }
+}
+
+/// Sentinel error the UI recognizes as "the player pressed stop". It carries no
+/// message on purpose: a cancel is not a failure, so it must not be shown as an
+/// error toast or get the "see the log" suffix.
+pub const CANCELLED: &str = "__fasberry_cancelled__";
+
+pub fn cancelled_error() -> String {
+  CANCELLED.to_string()
+}
+
+pub fn ensure_not_cancelled(job: Job) -> Result<(), String> {
+  if job.cancelled() {
+    Err(cancelled_error())
   } else {
     Ok(())
   }
 }
 
+/// Resolves once the job was stopped. Polls instead of using a wakeup so a
+/// stalled socket, a slow extraction or a retry backoff cannot keep the
+/// pipeline alive after the cancel; the worst-case latency is this interval.
+pub async fn cancel_signal(job: Job) {
+  while !job.cancelled() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+  }
+}
+
+include!(concat!(env!("OUT_DIR"), "/build_env.rs"));
+
+/// Public API origin. Overridden at build time for staging builds
+/// (`FASBERRY_API_BASE`), so binary artifacts keep talking to prod by default.
 pub fn api_base() -> &'static str {
-  "https://api.fasberry.fun"
+  if API_BASE_OVERRIDE.is_empty() {
+    "https://api.fasberry.fun"
+  } else {
+    API_BASE_OVERRIDE
+  }
+}
+
+/// Public object-storage origin (`FASBERRY_VOLUME_URL` at build time).
+pub fn volume_base() -> &'static str {
+  if VOLUME_BASE_OVERRIDE.is_empty() {
+    "https://volume.fasberry.fun"
+  } else {
+    VOLUME_BASE_OVERRIDE
+  }
+}
+
+/// Host of an absolute https url, without credentials or port.
+fn https_host(url: &str) -> Option<&str> {
+  let rest = url.strip_prefix("https://")?;
+  let host = rest.split(['/', '?', '#']).next()?;
+  // `https://user@host` must not pass as `user@host`, and a bare host must not
+  // swallow the port.
+  let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+  let host = host.split(':').next()?;
+
+  (!host.is_empty()).then_some(host)
 }
 
 /// Requests to our own API/volume must carry the launcher session token.
+///
+/// Compares the host exactly: `https://api.fasberry.fun.attacker.tld` or
+/// `https://volume.fasberry.fun@evil` come from the content manifest and must
+/// never see the bearer token.
 pub fn needs_auth(url: &str) -> bool {
-  url.starts_with(api_base()) || url.starts_with("https://volume.fasberry.fun")
+  let Some(host) = https_host(url) else {
+    return false;
+  };
+
+  Some(host) == https_host(volume_base()) || Some(host) == https_host(api_base())
 }
 
 pub fn http_client() -> Result<&'static reqwest::Client, String> {
@@ -197,11 +284,89 @@ pub fn resolve_java() -> String {
     }
   }
 
-  java_candidates()
+  let candidates: Vec<PathBuf> = java_candidates()
     .into_iter()
-    .find(|path| path.is_file())
+    .filter(|path| path.is_file())
+    .collect();
+
+  // 1.20.4 needs 17+, and Fabric's bundled loader is happier on 21. A stale
+  // JAVA_HOME pointing at Java 8 otherwise wins silently and the game dies with
+  // UnsupportedClassVersionError.
+  candidates
+    .iter()
+    .find(|path| java_major(path).is_some_and(|major| major >= 17))
+    .or_else(|| candidates.first())
     .map(|path| path.display().to_string())
     .unwrap_or_else(|| "java".to_string())
+}
+
+/// Best installed Java for `required`: an exact major first, then the oldest
+/// newer one. A newer JVM runs an older Minecraft; an older one never does.
+pub fn java_for_major(required: u32) -> Option<(PathBuf, u32)> {
+  let mut candidates: Vec<PathBuf> = Vec::new();
+
+  if let Some(configured) = read_launcher_config().java_path {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+      candidates.push(PathBuf::from(trimmed));
+    }
+  }
+
+  candidates.extend(java_candidates().into_iter().filter(|path| path.is_file()));
+  candidates.push(PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }));
+
+  let mut best: Option<(PathBuf, u32)> = None;
+
+  for path in candidates {
+    let Some(major) = java_major(&path) else { continue };
+    if major < required {
+      continue;
+    }
+
+    match &best {
+      None => best = Some((path, major)),
+      Some((_, current)) if major < *current => best = Some((path, major)),
+      // Prefer the exact match over a newer JVM with the same rank.
+      Some((_, current)) if major == *current => {}
+      _ => {}
+    }
+  }
+
+  if let Some((_, major)) = &best {
+    if *major != required {
+      crate::diag::warn(format!(
+        "java {required}: using Java {major}; no exact match installed"
+      ));
+    }
+  }
+
+  best
+}
+
+/// Major version reported by `java -version`, if the binary answers at all.
+pub fn java_major(path: &Path) -> Option<u32> {
+  let mut command = std::process::Command::new(path);
+  no_console(&mut command);
+
+  let output = command.arg("-version").output().ok()?;
+  let text = String::from_utf8_lossy(&output.stderr);
+
+  parse_java_major(&text)
+}
+
+/// `openjdk version "1.8.0_402"` -> 8, `"21.0.1"` -> 21.
+fn parse_java_major(text: &str) -> Option<u32> {
+  let line = text.lines().next()?;
+  let quoted = line.split('"').nth(1)?;
+  let mut parts = quoted.split('.');
+
+  let first = parts.next()?;
+
+  if first == "1" {
+    parts.next()?.parse().ok()
+  } else {
+    first.parse().ok()
+  }
 }
 
 /// Locale saved by the UI; Russian is the default.
@@ -396,24 +561,27 @@ impl<'a> Progress<'a> {
 pub async fn download_file(
   url: &str,
   path: &Path,
-  mut progress: Option<&mut Progress<'_>>, // ex. `Обновление 2.1 МБ / 9.4 МБ · 43%`
+  job: Job,
+  progress: Option<&mut Progress<'_>>, // ex. `Обновление 2.1 МБ / 9.4 МБ · 43%`
 ) -> Result<(), String> {
-  ensure_not_cancelled()?;
+  ensure_not_cancelled(job)?;
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-  }
-  if path.exists() {
-    fs::remove_file(path).map_err(|e| e.to_string())?;
   }
 
   let partial = path.with_file_name(format!(
     "{}.part",
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into())
   ));
-  let result = download_to(url, &partial, progress.as_deref_mut()).await;
+  let result = download_to(url, &partial, job, progress).await;
 
   match &result {
     Ok(()) => {
+      // Windows cannot rename over an existing file, so the old copy is dropped
+      // only now: a failed download must never destroy the working one.
+      if path.exists() {
+        let _ = fs::remove_file(path);
+      }
       fs::rename(&partial, path)
         .or_else(|_| {
           fs::copy(&partial, path).map(|_| {
@@ -430,10 +598,19 @@ pub async fn download_file(
   }
 }
 
-async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<'_>>) -> Result<(), String> {
-  ensure_not_cancelled()?;
+async fn download_to(
+  url: &str,
+  path: &Path,
+  job: Job,
+  mut progress: Option<&mut Progress<'_>>,
+) -> Result<(), String> {
+  ensure_not_cancelled(job)?;
 
-  let response = http_get(url).await?;
+  // The request itself can hang on a dead CDN, so it races the cancel too.
+  let response = tokio::select! {
+    response = http_get(url) => response?,
+    _ = cancel_signal(job) => return Err(cancelled_error()),
+  };
 
   if !response.status().is_success() {
     let status = response.status();
@@ -449,8 +626,15 @@ async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<
   let mut file = fs::File::create(path).map_err(|e| e.to_string())?;
   let mut received: u64 = 0;
   let mut chunks = response.bytes_stream();
-  while let Some(item) = chunks.next().await {
-    ensure_not_cancelled()?;
+  loop {
+    let next = tokio::select! {
+      next = chunks.next() => next,
+      _ = cancel_signal(job) => return Err(cancelled_error()),
+    };
+    let Some(item) = next else {
+      break;
+    };
+    ensure_not_cancelled(job)?;
     let chunk = item.map_err(|e| e.to_string())?;
     file.write_all(&chunk).map_err(|e| e.to_string())?;
     received += chunk.len() as u64;
@@ -458,18 +642,24 @@ async fn download_to(url: &str, path: &Path, mut progress: Option<&mut Progress<
       p.tick(received, total, false);
     }
   }
-  if let Some(p) = progress.as_deref_mut() {
+  if let Some(p) = progress {
     p.tick(received, total, true);
   }
   Ok(())
 }
 
-/// `true` when the file already matches the expected sha1 (or no hash is known).
-pub fn verify_sha1_opt(path: &Path, expected: Option<&str>) -> bool {
-  match expected {
-    Some(hash) => path.exists() && verify_sha1(path, hash),
-    None => path.exists(),
-  }
+/// Hashing a multi-gigabyte jar on the async runtime stalls every other command,
+/// so the pipelines await the blocking pool instead.
+pub async fn verify_sha256_async(path: PathBuf, expected: String) -> bool {
+  tauri::async_runtime::spawn_blocking(move || verify_sha256(&path, &expected))
+    .await
+    .unwrap_or(false)
+}
+
+pub async fn verify_sha1_async(path: PathBuf, expected: String) -> bool {
+  tauri::async_runtime::spawn_blocking(move || verify_sha1(&path, &expected))
+    .await
+    .unwrap_or(false)
 }
 
 pub fn verify_sha1(path: &Path, expected: &str) -> bool {
@@ -490,4 +680,24 @@ pub fn verify_sha1(path: &Path, expected: &str) -> bool {
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
   let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
   serde_json::from_str(&raw).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::Job;
+
+  #[test]
+  fn stopping_one_job_keeps_the_others_running() {
+    Job::Play.reset();
+    Job::Prefetch.reset();
+    Job::Pack.reset();
+
+    Job::Prefetch.request();
+
+    assert!(Job::Prefetch.cancelled());
+    assert!(!Job::Play.cancelled());
+    assert!(!Job::Pack.cancelled());
+
+    Job::Prefetch.reset();
+  }
 }

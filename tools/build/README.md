@@ -43,8 +43,14 @@ fasberry/<channel>/<version>/notes.md
 
 On a tag push CI also creates a GitHub Release with the same notes.
 
-`latest.json` follows the Tauri updater schema; `signature` stays empty until
-signing keys are configured, which is fine while updater is disabled.
+`latest.json` follows the Tauri updater schema. Each platform entry points at
+the artifact the in-app updater downloads (macOS `.app.tar.gz`, Windows
+`-setup.exe`) and carries its minisign `signature`; the dmg/msi stay as manual
+downloads.
+
+A snapshot per version is written next to the artifacts
+(`fasberry/<channel>/<version>/latest.json`), which is what channel promotion and
+rollback read.
 
 Environment for publishing:
 
@@ -68,12 +74,52 @@ Point the variables at self-hosted runners (labels `[self-hosted, macOS]` /
 `S3_ACCESS_KEY`, `S3_SECRET_KEY`; optional vars: `S3_ENDPOINT`, `S3_BUCKET`,
 `PUBLIC_BASE_URL`.
 
-## Signing
+## Updater and signing
 
-Both platforms are intentionally unsigned for now:
+The launcher ships `tauri-plugin-updater`. Signing material never lives in the
+repo:
 
-- macOS: Gatekeeper will complain on first launch (`right click -> Open`);
-- Windows: SmartScreen warning, no Authenticode signature.
+| Variable | Kind | Meaning |
+|---|---|---|
+| `TAURI_UPDATER_PUBKEY` | CI var (public) | public minisign key baked into the build; also switches the updater on |
+| `TAURI_SIGNING_PRIVATE_KEY` | CI secret | private key used by `tauri build` to sign updater artifacts |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | CI secret | password of the private key |
+| `PUBLIC_API_BASE` | var | origin of the release API (default `https://api.fasberry.fun`) |
 
-When signing is added, keep it inside `targets/*.ts` and fill `signature` in
-`latest.json`.
+Staging builds (`--api http://192.168.x.x:4204`) need the macOS local network
+permission: the first launch shows a prompt (see `src-tauri/Info.plist`), and a
+denied request can be re-enabled in System Settings -> Privacy & Security ->
+Local Network.
+
+`bun tools/build` enables `createUpdaterArtifacts` and injects the endpoint
+(`<api>/releases/<channel>/latest.json`) via `tauri --config`, then passes the
+signatures into `latest.json`. `--publish --channel prod` refuses to run without
+a signature unless `ALLOW_UNSIGNED_RELEASE=true` is set.
+
+Generate the key pair once:
+
+```bash
+bun tauri signer generate -w ~/.tauri/fasberry.key
+# public key -> TAURI_UPDATER_PUBKEY (repo variable)
+# private key + password -> TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) (repo secrets)
+```
+
+OS-level signing (Apple notarization, Authenticode) is still missing: first
+launch shows Gatekeeper / SmartScreen.
+
+## Channels: promote and rollback
+
+```bash
+bun tools/release list     --channel prod
+bun tools/release assemble --channel prod --version 0.3.0
+bun tools/release promote  --from dev --to prod --version 0.3.0
+bun tools/release rollback --channel prod --version 0.2.0
+```
+
+`publish` writes a per-platform manifest for the version, and CI runs
+`assemble` after both platform jobs so the macOS and Windows entries cannot
+overwrite each other in the channel file.
+
+Promotion copies the signed artifacts of a version to the target channel and
+rewrites that channel's `latest.json`; rollback republishes a stored version
+snapshot. Neither needs a rebuild, and both use the same S3 env as `--publish`.

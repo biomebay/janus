@@ -2,7 +2,7 @@ use std::future::Future;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-use crate::common::{Progress, ProgressPayload};
+use crate::common::{Job, Progress, ProgressPayload};
 
 /// How many times a single network step is attempted before giving up.
 pub const ATTEMPTS: u32 = 4;
@@ -27,10 +27,15 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 /// Retries `f` with exponential backoff, reporting every retry to the UI.
-pub async fn with_retry<'a, T, E, F>(app: &AppHandle, label: &str, mut f: F) -> Result<T, E>
+pub async fn with_retry<'a, T, E, F>(
+  app: &AppHandle,
+  label: &str,
+  job: Option<Job>,
+  mut f: F,
+) -> Result<T, E>
 where
   F: FnMut() -> std::pin::Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>,
-  E: std::fmt::Display,
+  E: std::fmt::Display + From<String>,
 {
   let mut last = None;
 
@@ -41,7 +46,15 @@ where
         last = Some(error);
         if attempt < ATTEMPTS {
           emit(app, format!("{label}: {} {attempt}/{ATTEMPTS}", crate::tr!("повтор", "retry")), 0.0);
-          tokio::time::sleep(backoff(attempt)).await;
+          // A backoff is a pause: the player pressing stop during it must not
+          // wait for the remaining attempts.
+          match job {
+            Some(job) => tokio::select! {
+              _ = tokio::time::sleep(backoff(attempt)) => {}
+              _ = crate::common::cancel_signal(job) => return Err(E::from(crate::common::cancelled_error())),
+            },
+            None => tokio::time::sleep(backoff(attempt)).await,
+          }
         }
       }
     }
@@ -55,17 +68,21 @@ pub async fn download_verified(
   app: &AppHandle,
   url: &str,
   path: &std::path::Path,
+  job: Job,
   sha1: Option<&str>,
   mut progress: Option<&mut Progress<'_>>,
 ) -> Result<(), String> {
   for attempt in 1..=ATTEMPTS {
     crate::diag::info(format!("download attempt {attempt}/{ATTEMPTS}: {url}"));
 
-    let result = crate::common::download_file(url, path, progress.as_deref_mut()).await;
+    let result = crate::common::download_file(url, path, job, progress.as_deref_mut()).await;
 
     match result {
       Ok(()) => {
-        let matches = sha1.map_or(true, |expected| crate::common::verify_sha1(path, expected));
+        let matches = match sha1 {
+          Some(expected) => crate::common::verify_sha1_async(path.to_path_buf(), expected.to_string()).await,
+          None => true,
+        };
 
         if matches {
           return Ok(());

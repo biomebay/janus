@@ -1,4 +1,7 @@
-import { Show, type ParentComponent } from 'solid-js';
+import { onCleanup, onMount, Show, type ParentComponent } from 'solid-js';
+import { listen } from '@tauri-apps/api/event';
+import { useCtx } from '@reatom/npm-solid-js';
+import { applyProgress, $prefetch, type PrefetchProgressPayload, type ProgressPayload } from './main.model';
 import { AppHeader } from './header';
 import { $appearance } from './appearance.model';
 import { $appState } from '../app.model';
@@ -14,7 +17,7 @@ export const MainLayout: ParentComponent = (props) => {
     <>
       <Background imgUrl={bgImg().url} />
       <AppHeader />
-      <main class="flex flex-col gap-12 top-2 py-6 items-center w-full min-h-0 relative px-4 z-2 h-full overflow-hidden">
+      <main class="flex flex-col flex-1 gap-12 py-6 items-center w-full min-h-0 relative px-4 z-2 overflow-hidden">
         {props.children}
       </main>
     </>
@@ -32,6 +35,33 @@ const RootBackground = () => {
 }
 
 export const Wrapper: ParentComponent = (props) => {
+  const ctx = useCtx();
+
+  // The download keeps running when the player opens news or settings, so the
+  // listener lives in the always-mounted wrapper, not in the main screen.
+  onMount(() => {
+    let unlisten: (() => void) | undefined;
+
+    let unlistenPrefetch: (() => void) | undefined;
+
+    listen<ProgressPayload>('download-progress', (event) => applyProgress(ctx, event.payload))
+      .then((off) => {
+        unlisten = off;
+      })
+      .catch(() => {});
+
+    listen<PrefetchProgressPayload>('prefetch-progress', (event) => $prefetch.progress(ctx, event.payload))
+      .then((off) => {
+        unlistenPrefetch = off;
+      })
+      .catch(() => {});
+
+    onCleanup(() => {
+      unlisten?.();
+      unlistenPrefetch?.();
+    });
+  });
+
   return (
     <div
       data-tauri-drag-region

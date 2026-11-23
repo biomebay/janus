@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- macOS 15+ asks for local network access before an app may talk to LAN
+       addresses. Staging builds point at a LAN API, so the prompt needs a
+       reason string; prod only talks to public hosts. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Fasberry connects to the game server and the staging API on the local network.</string>
+  <!-- The webview loads http://192.168.x.x in staging builds; ATS blocks plain
+       HTTP unless local networking is allowed. Public prod traffic stays HTTPS. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+</dict>
+</plist>

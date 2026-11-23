@@ -11,7 +11,11 @@ import { $appState, $globalState, $app } from './shared/app.model';
 import { LoaderSpin } from './shared/ui/loader';
 import { Toaster } from './shared/ui/sonner';
 import { invoke } from '@tauri-apps/api/core';
+import { toast } from 'solid-sonner';
+import { probeApi, setApiBase } from './shared/lib/client';
+import { m } from './paraglide/messages';
 import { getLocale } from './paraglide/runtime';
+import { initUpdater } from './shared/components/update.model';
 
 const ReatomWrapper: ParentComponent<{ ctx: Ctx }> = (props) => 
   <reatomContext.Provider value={props.ctx}>{props.children}</reatomContext.Provider>
@@ -39,6 +43,9 @@ const Entrypoint: Component<{ ctx: Ctx }> = (props) => (
 async function start() {
   const ctx = createCtx()
 
+  // `<html lang>` must follow the resolved locale, not the hardcoded `ru`.
+  document.documentElement.lang = getLocale()
+
   // Rust keeps its own small catalog; it needs the locale the UI resolved.
   invoke("settings_locale_set", { locale: getLocale() }).catch(() => undefined)
 
@@ -52,9 +59,25 @@ async function start() {
     await import("solid-devtools")
   }
 
+  // A bundle built without VITE_API_URL would send every request to the
+  // webview origin; the baked Rust value is the fallback.
+  if (!import.meta.env.VITE_API_URL) {
+    await invoke<string>('api_base')
+      .then((base) => setApiBase(base))
+      .catch(() => undefined);
+  }
+
   $app.init(ctx);
-  
+
   render(() => <Entrypoint ctx={ctx} />, document.getElementById('root')!)
   $globalState.isInited(ctx, true);
+
+  // Fire-and-forget, after the toaster is mounted: a newer build shows a toast.
+  void initUpdater();
+
+  // Surface a wrong/unreachable API origin instead of silent empty lists.
+  void probeApi().then((failure) => {
+    if (failure) toast.error(m.api_unreachable({ error: failure }));
+  });
 }
 start().catch((e) => console.error("Failed to start app:", e))

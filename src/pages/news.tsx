@@ -19,7 +19,6 @@ export const NewsListCard: Component<NewsPayload> = (props) => {
         <p class='font-semibold text-xl'>
           {props.title}
         </p>
-        <p></p>
         <button
           class='w-fit text-[14px] text-neutral-400 font-semibold cursor-pointer hover:underline'
           onClick={() => open(`${import.meta.env.VITE_APP_URL}/news/${props.id}`)}

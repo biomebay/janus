@@ -1,5 +1,4 @@
 import { defineConfig, presetAttributify, presetWind4, transformerDirectives } from 'unocss'
-import { presetScrollbar } from 'unocss-preset-scrollbar'
 
 export default defineConfig({
   presets: [
@@ -9,7 +8,6 @@ export default defineConfig({
       },
     }),
     presetAttributify(),
-    presetScrollbar(),
   ],
   transformers: [
     transformerDirectives(),

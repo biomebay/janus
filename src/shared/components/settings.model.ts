@@ -1,5 +1,6 @@
 import { reatomAsync, withCache, withDataAtom, withErrorAtom, withStatusesAtom } from "@reatom/async"
-import { atom, Ctx } from "@reatom/core"
+import { action, atom, Ctx } from "@reatom/core"
+import { withReset } from "@reatom/lens"
 import { withAssign } from "@reatom/primitives"
 import { client } from "../lib/client"
 import { getCurrentWindow } from "@tauri-apps/api/window"
@@ -22,6 +23,8 @@ type LibraryBackgrounds = {
 export const $settings = atom(null, "settings").pipe(
   withAssign((_, name) => ({
     isOpen: atom(false, `${name}.isOpen`),
+    /** `root` is the category list; every other value is a nested page. */
+    page: atom<"root" | "password">("root", `${name}.page`).pipe(withReset()),
     debug: atom(localStorage.getItem("debug-mode") === "1", `${name}.debug`),
     logout: reatomAsync(async (ctx) => {
       await invoke("auth_logout").catch(() => undefined)
@@ -37,6 +40,9 @@ export const $settings = atom(null, "settings").pipe(
 
       $settings.isOpen(ctx, false)
     }).pipe(withStatusesAtom()),
+    changePassword: reatomAsync(async (ctx, pd: { currentPass: string, newPass: string }) => {
+      await ctx.schedule(() => invoke("auth_change_password", pd))
+    }, `${name}.changePassword`).pipe(withStatusesAtom(), withErrorAtom()),
     gameDir: atom("", `${name}.gameDir`),
     javaPath: atom("", `${name}.javaPath`),
     javaFetch: reatomAsync(async (ctx) => {
@@ -102,6 +108,11 @@ export const $settings = atom(null, "settings").pipe(
   }))
 )
 
+export const openSettingsPage = action(
+  (ctx, page: "root" | "password") => $settings.page(ctx, page),
+  "openSettingsPage",
+)
+
 $settings.debug.onChange((_ctx, value) => {
   localStorage.setItem("debug-mode", value ? "1" : "0")
 })
@@ -127,7 +138,14 @@ $settings.gameDirOpen.onReject.onCall((_ctx, e) => {
   toast.error(m.toast_folder_open_error({ error: String(e) }))
 })
 
+$settings.page.onChange((ctx, value) => {
+  // Leaving a nested page must drop a half-filled password form.
+  if (value === "root") $settings.changePassword.errorAtom.reset(ctx)
+})
+
 $settings.isOpen.onChange((ctx, res) => {
+  if (!res) $settings.page.reset(ctx)
+
   if (res) {
     $settings.background.fetch(ctx)
     $settings.gameDirFetch(ctx)

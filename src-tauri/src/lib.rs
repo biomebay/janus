@@ -3,10 +3,13 @@ mod commands;
 mod common;
 mod diag;
 mod i18n;
+mod java;
 mod mojang;
 mod pack;
 mod retry;
+mod runtime;
 mod settings;
+mod update;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -59,16 +62,34 @@ fn show_main(app: &tauri::AppHandle) {
   }
 }
 
+/// Panics abort the process (`panic = "abort"`), and a bundle launched from
+/// Finder has nowhere to print, so keep the message on disk as well.
+fn install_panic_hook() {
+  std::panic::set_hook(Box::new(|info| {
+    let message = format!("{info}");
+
+    eprintln!("[fasberry] panic: {message}");
+
+    if let Some(base) = directories::BaseDirs::new() {
+      let dir = base.data_dir().join("fasberry");
+      let _ = std::fs::create_dir_all(&dir);
+      let _ = std::fs::write(dir.join("crash.log"), format!("{message}\n"));
+    }
+  }));
+}
+
 pub fn run() {
+  install_panic_hook();
   crate::i18n::set_locale(&crate::common::locale_setting());
 
-  tauri::Builder::default()
+  let result = tauri::Builder::default()
     // Must be the first plugin: a second launcher focuses the running window
     // instead of fighting over game.pid and content files.
     .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
       show_main(app);
     }))
     .plugin(tauri_plugin_shell::init())
+    .plugin(tauri_plugin_updater::Builder::new().build())
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -78,6 +99,7 @@ pub fn run() {
         )?;
       }
       build_tray(app.handle())?;
+      update::spawn_startup_check(app.handle().clone());
       Ok(())
     })
     .on_window_event(|window, event| {
@@ -92,12 +114,19 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       auth::auth_login,
       auth::auth_validate,
+      auth::auth_change_password,
       auth::auth_logout,
       commands::play_action,
+      commands::prefetch,
+      commands::prefetch_status,
+      commands::cancel_prefetch,
       commands::content_overview,
+      commands::disk_usage,
+      commands::cleanup_content,
       commands::game_status,
       commands::kill_game,
       commands::cancel_play,
+      commands::api_base,
       pack::pack_check,
       pack::pack_update,
       settings::settings_bgimg_get,
@@ -108,18 +137,27 @@ pub fn run() {
       settings::settings_java_get,
       settings::settings_java_set,
       settings::settings_locale_set,
+      update::check_update,
+      update::install_update,
+      update::restart_launcher,
     ])
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    .run(tauri::generate_context!());
+
+  if let Err(error) = result {
+    eprintln!("[fasberry] failed to start: {error}");
+    std::process::exit(1);
+  }
 }
 
 fn prevent_default() -> tauri::plugin::TauriPlugin<tauri::Wry> {
   use tauri_plugin_prevent_default::Flags;
 
-  let mut allowed = Flags::DEV_TOOLS | Flags::CONTEXT_MENU;
+  // These flags stay *enabled*; everything else is blocked. Release builds have
+  // no devtools and no context menu: the inspector could call any command.
+  let mut allowed = Flags::empty();
 
   if cfg!(debug_assertions) {
-    allowed |= Flags::RELOAD;
+    allowed |= Flags::DEV_TOOLS | Flags::RELOAD;
   }
 
   tauri_plugin_prevent_default::Builder::new()
