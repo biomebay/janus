@@ -26,3 +26,6 @@ dist-ssr
 .env
 .env.production
 .env.development
+# Playwright
+playwright-report
+test-results

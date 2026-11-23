@@ -210,12 +210,12 @@ const DiskPanel = () => {
         {(data) => (
           <div class="flex flex-col gap-1 w-full rounded-xl bg-neutral-800/50 p-3">
             <DiskRow label={m.settings_category_total()} value={data().total} />
-            <DiskRow label="Runtimes" value={data().runtimes} />
+            <DiskRow label={m.settings_disk_runtimes()} value={data().runtimes} />
             <DiskRow label={m.settings_assets()} value={data().assets} />
             <DiskRow label={m.settings_libraries()} value={data().libraries} />
-            <DiskRow label="Mods" value={data().mods} />
-            <DiskRow label="Java" value={data().java} />
-            <DiskRow label="Packs" value={data().packs} />
+            <DiskRow label={m.settings_disk_mods()} value={data().mods} />
+            <DiskRow label={m.settings_java()} value={data().java} />
+            <DiskRow label={m.settings_disk_packs()} value={data().packs} />
           </div>
         )}
       </Show>
@@ -258,7 +258,7 @@ export const Settings = () => {
     <Drawer side="top" open={isOpen()} onOpenChange={v => $settings.isOpen(ctx, v)}>
       <DrawerTrigger class="z-60 relative pointer-events-auto">
         <div class='flex bg-white/10 h-8 rounded-xl hover:bg-white/20 px-3 py-1 cursor-pointer'>
-          <p class="leading-6 select-none text-4 font-semibold text-white">
+          <p class="leading-6 select-none text-base font-semibold text-white">
             {isOpen() ? m.nav_back() : m.nav_settings()}
           </p>
         </div>
@@ -283,7 +283,7 @@ export const Settings = () => {
             <div class="flex flex-col gap-2 w-full">
               <div class="flex flex-col items-center w-full">
                 <Slider
-                  class="flex flex-col px-2 items-center w-full"
+                  class="flex flex-col gap-3 px-2 items-center w-full"
                   minValue={1 * 1024}
                   maxValue={16 * 1024}
                   value={[ram()]}
@@ -378,7 +378,10 @@ export const Settings = () => {
                     <Button
                       class="h-9 px-4 uppercase"
                       variant={getLocale() === locale ? "success" : "default"}
-                      onClick={() => setLocale(locale)}
+                      onClick={() => {
+                        setLocale(locale)
+                        document.documentElement.lang = locale
+                      }}
                     >
                       {locale}
                     </Button>
@@ -410,10 +413,10 @@ export const Settings = () => {
               </div>
               <Show when={debug()}>
                 <div class="flex flex-col gap-2 w-full text-[12px] text-white/70">
-                  <p>build: {version()} ({channel()})</p>
-                  <p>game dir: {gameDir()}</p>
-                  <p>java: {javaPath()}</p>
-                  <p>game pid: {gamePid() ?? "—"}</p>
+                  <p>{m.settings_debug_build()}: {version()} ({channel()})</p>
+                  <p>{m.settings_debug_game_dir()}: {gameDir()}</p>
+                  <p>{m.settings_java()}: {javaPath()}</p>
+                  <p>{m.settings_debug_pid()}: {gamePid() ?? "—"}</p>
                   <p class="pt-2 text-white/50">{m.settings_debug_bundles()}</p>
                   <pre class="bg-black/50 p-2 max-h-32 overflow-auto whitespace-pre-wrap">{JSON.stringify(bundles(), null, 2)}</pre>
                   <p class="pt-2 text-white/50">{m.settings_debug_servers()}</p>

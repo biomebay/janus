@@ -52,6 +52,7 @@ bun run dev                      # vite on :1420
 bun tauri dev                    # desktop app with hot reload
 bun run type-check               # paraglide + tsc --noEmit
 bun run build                    # paraglide + vite build
+bun run test:ui                  # Playwright layout smoke (IPC + API mocked)
 cargo check --manifest-path src-tauri/Cargo.toml
 bun tools/build --target macos --dry-run
 bun tools/build --target windows --publish --channel prod   # only on request

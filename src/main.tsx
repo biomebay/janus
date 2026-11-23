@@ -43,6 +43,9 @@ const Entrypoint: Component<{ ctx: Ctx }> = (props) => (
 async function start() {
   const ctx = createCtx()
 
+  // `<html lang>` must follow the resolved locale, not the hardcoded `ru`.
+  document.documentElement.lang = getLocale()
+
   // Rust keeps its own small catalog; it needs the locale the UI resolved.
   invoke("settings_locale_set", { locale: getLocale() }).catch(() => undefined)
 

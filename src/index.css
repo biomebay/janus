@@ -74,19 +74,8 @@
     /* Reserve the scrollbar width so cards do not jump when the list overflows
        (Windows classic scrollbars take layout space, macOS overlay ones do not). */
     scrollbar-gutter: stable;
-    @apply scrollbar scrollbar-thumb-color-neutral-500 scrollbar-rounded scrollbar-track-color-black/0;
-  }
-
-  @keyframes slide-out-up {
-    from {
-      transform: translateY(0);
-      opacity: 1;
-    }
-
-    to {
-      transform: translateY(-100%);
-      opacity: 0;
-    }
+    scrollbar-width: thin;
+    scrollbar-color: #737373 transparent;
   }
 
   @keyframes slide-out-up {
