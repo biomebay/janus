@@ -54,10 +54,45 @@ type Status = {
   }
 }
 
+let playPoll: ReturnType<typeof setInterval> | null = null
+
+const backendActiveAtom = atom(false, "dwnld.backendActive")
+
+const syncPlayState = reatomAsync(async (ctx) => {
+  const active = await ctx.schedule(() => invoke<boolean>("play_state"));
+  backendActiveAtom(ctx, active);
+  return active;
+}, "dwnld.syncState")
+
+const watchPlayState = action((ctx) => {
+  if (playPoll) clearInterval(playPoll);
+
+  const tick = () => {
+    syncPlayState(ctx)
+      .then((active) => {
+        if (active || !playPoll) return;
+
+        clearInterval(playPoll);
+        playPoll = null;
+        $game.refresh(ctx);
+      })
+      .catch(() => undefined);
+  };
+
+  tick();
+  playPoll = setInterval(tick, 2_000);
+}, "dwnld.watch")
+
 export const $dwnld = atom(null, "dwnld").pipe(
   withAssign((_, name) => ({
     msg: atom<string>(m.toast_download_ready(), `${name}.msg`),
-    isActive: atom((ctx) => ctx.spy(startPlay.statusesAtom).isPending, `${name}.isActive`),
+    /** Launching in the Rust process; survives a webview reload. */
+    backendActive: backendActiveAtom,
+    isActive: atom<boolean>((ctx): boolean => (
+      ctx.spy(startPlay.statusesAtom).isPending || ctx.spy(backendActiveAtom)
+    ), `${name}.isActive`),
+    syncState: syncPlayState,
+    watch: watchPlayState,
     percent: atom(0, `${name}.percent`),
     received: atom<number | null>(null, `${name}.received`),
     total: atom<number | null>(null, `${name}.total`),
@@ -260,12 +295,23 @@ $prefetch.start.onReject.onCall((_ctx, error) => {
 export const startPlay = reatomAsync(async (ctx) => {
   const nickname = localStorage.getItem("nickname") ?? "Player"
 
+  backendActiveAtom(ctx, true)
+
   await invoke("play_action", {
     nickname,
     ramMb: ctx.get($settings.ram),
     server: ctx.get($playTarget),
   })
-}, "startPlay").pipe(
+}, {
+  name: "startPlay",
+  onFulfill: (ctx) => {
+    backendActiveAtom(ctx, false)
+    $game.refresh(ctx)
+  },
+  onReject: (ctx) => {
+    backendActiveAtom(ctx, false)
+  },
+}).pipe(
   withStatusesAtom(),
 )
 

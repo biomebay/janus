@@ -126,6 +126,7 @@ pub fn run() {
       commands::game_status,
       commands::kill_game,
       commands::cancel_play,
+      commands::play_state,
       commands::api_base,
       pack::pack_check,
       pack::pack_update,
