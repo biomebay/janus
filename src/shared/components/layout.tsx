@@ -1,7 +1,7 @@
 import { onCleanup, onMount, Show, type ParentComponent } from 'solid-js';
 import { listen } from '@tauri-apps/api/event';
 import { useCtx } from '@reatom/npm-solid-js';
-import { applyProgress, $prefetch, type PrefetchProgressPayload, type ProgressPayload } from './main.model';
+import { applyProgress, $dwnld, $prefetch, type PrefetchProgressPayload, type ProgressPayload } from './main.model';
 import { AppHeader } from './header';
 import { $appearance } from './appearance.model';
 import { $appState } from '../app.model';
@@ -40,6 +40,10 @@ export const Wrapper: ParentComponent = (props) => {
   // The download keeps running when the player opens news or settings, so the
   // listener lives in the always-mounted wrapper, not in the main screen.
   onMount(() => {
+    // A webview reload loses the launch IPC listener; ask Rust whether the
+    // previous launch is still running and keep the Play button locked.
+    $dwnld.watch(ctx);
+
     let unlisten: (() => void) | undefined;
 
     let unlistenPrefetch: (() => void) | undefined;

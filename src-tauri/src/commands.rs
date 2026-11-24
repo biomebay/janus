@@ -450,6 +450,13 @@ pub async fn cancel_play() -> Result<(), String> {
   Ok(())
 }
 
+/// Whether `play_action` is still installing/launching. The webview can reload
+/// independently of the Rust process, so the UI asks instead of guessing.
+#[tauri::command]
+pub fn play_state() -> bool {
+  LAUNCHING.load(Ordering::SeqCst)
+}
+
 /// Step 1: version manifest + client jar, resolved from the runtime descriptor.
 async fn install_client(
   app: &AppHandle,
@@ -1755,6 +1762,41 @@ pub struct CleanupReport {
   removed: Vec<String>,
 }
 
+/// Recently played servers keep their runtime even after leaving the catalog,
+/// so a temporary removal does not force a full reinstall. The window and the
+/// number of retained servers are bounded.
+const RECENT_SERVER_KEEP: usize = 3;
+const RECENT_SERVER_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// Up to `RECENT_SERVER_KEEP` servers used within the retention window, newest
+/// first. Read from the same state file the prefetch/launch path writes.
+fn recent_installs(game_dir: &Path) -> Vec<(String, ServerInstall)> {
+  let state = fs::read_to_string(servers_state_path(game_dir))
+    .ok()
+    .and_then(|raw| serde_json::from_str::<ServersState>(&raw).ok())
+    .unwrap_or_default();
+
+  let now = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|elapsed| elapsed.as_secs())
+    .unwrap_or(0);
+
+  let mut recent: Vec<(String, ServerInstall)> = state
+    .servers
+    .into_iter()
+    .filter(|(_, install)| {
+      install
+        .last_used
+        .map(|used| now.saturating_sub(used) <= RECENT_SERVER_WINDOW_SECS)
+        .unwrap_or(false)
+    })
+    .collect();
+
+  recent.sort_by_key(|(_, install)| std::cmp::Reverse(install.last_used.unwrap_or(0)));
+  recent.truncate(RECENT_SERVER_KEEP);
+  recent
+}
+
 /// Removes runtimes, mods, packs and JREs that no catalog server uses.
 ///
 /// `keep` are servers the player still has selected; their runtime is never
@@ -1785,6 +1827,19 @@ pub async fn cleanup_content(app: AppHandle, keep: Vec<String>) -> Result<Cleanu
         keep_runtimes.insert(runtime.key());
         keep_java.insert(runtime.java_major);
       }
+    }
+  }
+
+  // Servers played recently but already dropped from the catalog stay for a
+  // bounded time; otherwise a temporary catalog change forces a reinstall.
+  for (server, install) in recent_installs(&game_dir) {
+    keep_servers.insert(server);
+
+    if let Some(runtime) = install.runtime {
+      keep_runtimes.insert(runtime);
+    }
+    if let Some(major) = install.java_major {
+      keep_java.insert(major);
     }
   }
 
@@ -2073,6 +2128,7 @@ struct ServerInstall {
   minecraft: Option<String>,
   bundle: Option<String>,
   pack: Option<String>,
+  java_major: Option<u32>,
   last_used: Option<u64>,
 }
 
@@ -2098,6 +2154,7 @@ fn record_server_install(game_dir: &Path, target: &PlayTarget, manifest: &Conten
       minecraft: Some(target.runtime.minecraft.clone()),
       bundle,
       pack: target.pack.clone(),
+      java_major: Some(target.runtime.java_major),
       last_used: std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
