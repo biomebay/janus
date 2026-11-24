@@ -84,8 +84,15 @@ bun tools/build --target windows --publish --channel prod
 - Tauri bundles build only on their own OS: macOS on macOS, Windows on Windows.
 - `--publish` uploads the artifacts, their sha256 sidecars and `latest.json` to
   the releases bucket; prod requires the updater public key and signing key.
+- `--publish-only` uploads what an earlier build left in the bundle directory
+  (artifacts of this version, at most six hours old), so the build itself never
+  sees the bucket credentials.
+- Publishing refuses a dirty tree, `--version` without a matching tag, and an
+  unsigned prod release; dev builds are numbered `X.Y.Z-dev.<sha>`.
 - `.github/workflows/build.yml` runs both platforms on a `v*` tag (prod) or by
-  manual dispatch (dev by default), and creates the GitHub Release.
+  manual dispatch (dev by default), and creates the GitHub Release. A `verify`
+  job type-checks the app and the build tools before anything is compiled, and
+  tag runs are never cancelled mid-upload.
 
 ## Links
 

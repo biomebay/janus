@@ -43,8 +43,8 @@ function keyFromUrl(url: string): string | null {
 async function readSnapshot(channel: Channel, version: string): Promise<LatestJson> {
   const snapshot = await client
     .file(snapshotKey(channel, version))
-    .json<LatestJson>()
-    .catch(() => null);
+    .json()
+    .catch(() => null) as LatestJson | null;
 
   if (!snapshot) throw new Error(`no release ${channel}/${version} in the bucket`);
 
@@ -138,8 +138,8 @@ async function list(channel: Channel): Promise<void> {
 
   const current = await client
     .file(`fasberry/${channel}/latest.json`)
-    .json<LatestJson>()
-    .catch(() => null);
+    .json()
+    .catch(() => null) as LatestJson | null;
 
   for (const version of versions) {
     const marker = version === current?.version ? " (current)" : "";

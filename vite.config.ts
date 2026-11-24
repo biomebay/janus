@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type UserConfig } from "vite";
 import UnoCSS from 'unocss/vite'
 import svg from '@neodx/svg/vite';
 import solidPlugin from 'vite-plugin-solid';
@@ -15,7 +15,7 @@ const CHUNK_MAP: Record<string, string[]> = {
   'tauri': ['tauri', '@tauri-apps']
 };
 
-export default defineConfig(async () => ({
+export default defineConfig(async (): Promise<UserConfig> => ({
   plugins: [
     paraglideVitePlugin({
       project: "./project.inlang",

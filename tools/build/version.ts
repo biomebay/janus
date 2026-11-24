@@ -13,5 +13,7 @@ export async function resolveVersion(explicit?: string): Promise<string> {
   const pkg = (await Bun.file("package.json").json().catch(() => ({ version: "0.0.0" }))) as { version?: string };
 
   const base = tagged || pkg.version || "0.0.0";
-  return sha ? `${base}+${sha}` : base;
+  // Build metadata with `+` breaks S3 keys after URL decoding and does not
+  // affect semver ordering; a prerelease suffix keeps dev builds sortable.
+  return sha ? `${base}-dev.${sha}` : base;
 }

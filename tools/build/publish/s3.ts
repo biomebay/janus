@@ -40,8 +40,8 @@ export async function mergeLatest(
 ): Promise<LatestJson> {
   const previous = await client
     .file(latestKey)
-    .json<LatestJson>()
-    .catch(() => null);
+    .json()
+    .catch(() => null) as LatestJson | null;
 
   const platforms: LatestJson["platforms"] = {};
 
@@ -52,8 +52,8 @@ export async function mergeLatest(
   for (const platform of KNOWN_PLATFORMS) {
     const manifest = await client
       .file(`fasberry/${channel}/${version}/${platform}/latest.json`)
-      .json<LatestJson>()
-      .catch(() => null);
+      .json()
+      .catch(() => null) as LatestJson | null;
 
     if (!manifest) continue;
 

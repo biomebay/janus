@@ -6,6 +6,7 @@ import type { Arch, Channel, Target } from "./types";
 import { publish } from "./publish/s3";
 import { buildMacos } from "./targets/macos";
 import { buildWindows } from "./targets/windows";
+import { MAX_ARTIFACT_AGE_HOURS, artifactSince, collectArtifacts } from "./artifacts";
 import { resolveUpdater } from "./updater";
 
 const { values } = parseArgs({
@@ -19,6 +20,7 @@ const { values } = parseArgs({
     api: { type: "string" },
     "proxy-host": { type: "string" },
     publish: { type: "boolean", default: false },
+    "publish-only": { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
     debug: { type: "boolean", default: false },
     help: { type: "boolean", short: "h" },
@@ -38,6 +40,7 @@ function usage() {
   --proxy-host <host>           proxy the game connects to (staging)
   --notes "text"                release notes for latest.json
   --publish                     upload artifacts to the releases bucket
+  --publish-only                upload the artifacts of an earlier build, do not build
   --dry-run                     print the plan without building or uploading
   --debug                       tauri debug build
   -h, --help
@@ -72,11 +75,31 @@ const arch = (values.arch ?? "arm64") as Arch;
 const version = await resolveVersion(values.version);
 const dryRun = Boolean(values["dry-run"]);
 const debug = Boolean(values.debug);
+const publishOnly = Boolean(values["publish-only"]);
+const shouldPublish = Boolean(values.publish) || publishOnly;
 
-console.log(`Fasberry build: target=${target} channel=${channel} version=${version} arch=${arch}${dryRun ? " (dry run)" : ""}`);
+if (shouldPublish) {
+  const dirty = (await Bun.$`git status --porcelain`.text()).trim();
+  if (dirty && process.env.ALLOW_DIRTY_RELEASE !== "true") {
+    throw new Error("refusing to publish from a dirty tree: commit the changes or set ALLOW_DIRTY_RELEASE=true");
+  }
+
+  if (values.version) {
+    const tag = await Bun.$`git rev-parse --verify refs/tags/v${version}`.nothrow();
+    if (tag.exitCode !== 0) {
+      throw new Error(`refusing to publish --version ${version} without an existing tag v${version}`);
+    }
+  }
+}
+
+console.log(
+  `Fasberry ${publishOnly ? "publish" : "build"}: target=${target} channel=${channel} version=${version} arch=${arch}` +
+    (dryRun ? " (dry run)" : ""),
+);
 
 // Vite reads `.env`, while the repo keeps the public config in `.env.public`.
-if (!dryRun) {
+// A publish-only run uploads what an earlier step built and touches nothing.
+if (!dryRun && !publishOnly) {
   try {
     const publicEnv = (await Bun.file(".env.public").text()).trimEnd();
     // Vite inlines these at build time, so the launcher knows its own version.
@@ -93,6 +116,10 @@ if (!dryRun) {
 
   const install = await Bun.$`bun install --frozen-lockfile`.nothrow();
   if (install.exitCode !== 0) {
+    if (process.env.CI) {
+      throw new Error("bun.lock is out of date: run bun install locally and commit the lockfile");
+    }
+
     console.log("[deps] lockfile out of date, running a plain bun install");
     await Bun.$`bun install`;
   }
@@ -105,7 +132,7 @@ const updater = resolveUpdater({ channel });
 
 const allowUnsigned = process.env.ALLOW_UNSIGNED_RELEASE === "true";
 
-if (values.publish && !updater) {
+if (shouldPublish && !updater) {
   if (channel === "prod" && !allowUnsigned) {
     throw new Error(
       "refusing to publish an unsigned prod release: set TAURI_UPDATER_PUBKEY and the signing key, " +
@@ -133,13 +160,21 @@ const options = {
   apiBase: values.api,
   proxyHost: values["proxy-host"],
 };
-const artifacts = target === "macos" ? await buildMacos(options) : await buildWindows(options);
+const artifacts = publishOnly
+  ? await collectArtifacts(options, artifactSince())
+  : target === "macos"
+    ? await buildMacos(options)
+    : await buildWindows(options);
 
 for (const artifact of artifacts) {
   console.log(`  ${artifact.platform}: ${artifact.path}`);
 }
 
-if (values.publish) {
+if (publishOnly && artifacts.length === 0) {
+  throw new Error("nothing to publish: no artifacts of this version were built in the last " + MAX_ARTIFACT_AGE_HOURS + "h");
+}
+
+if (shouldPublish) {
   await publish(artifacts, {
     channel,
     version,

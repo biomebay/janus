@@ -16,6 +16,7 @@ export async function buildWindows(options: BuildOptions): Promise<Artifact[]> {
   if (options.debug) args.push("--debug");
   args.push(...buildArgs(options));
 
+  const started = Date.now();
   console.log(`[windows] bun ${args.join(" ")}`);
   // The Rust crate embeds this as the build date shown in the in-game HUD.
   if (!options.dryRun) {
@@ -27,6 +28,21 @@ export async function buildWindows(options: BuildOptions): Promise<Artifact[]> {
     });
   }
 
+  const artifacts = await collectWindows(options, started);
+
+  if (artifacts.length === 0 && !options.dryRun) {
+    throw new Error("no Windows artifacts found in the bundle directory");
+  }
+
+  return artifacts;
+}
+
+/**
+ * Collects the bundles of one build. Artifacts that are neither named after the
+ * version nor written after `since` are ignored: the bundle directory survives
+ * between builds, and publishing a leftover installer would be silent.
+ */
+export async function collectWindows(options: BuildOptions, since: number): Promise<Artifact[]> {
   const bundle = await bundleRoot(options.debug ? "debug" : "release", TRIPLE);
   const artifacts: Artifact[] = [];
 
@@ -36,8 +52,18 @@ export async function buildWindows(options: BuildOptions): Promise<Artifact[]> {
   ] as const) {
     const target = path.join(bundle, dir);
     const files = await fs.readdir(target).catch(() => [] as string[]);
+    const fresh: string[] = [];
 
     for (const file of files.filter((name) => pattern.test(name))) {
+      const stat = await fs.stat(path.join(target, file)).catch(() => null);
+      if (stat && (file.includes(options.version) || stat.mtimeMs >= since)) fresh.push(file);
+    }
+
+    if (fresh.length > 1) {
+      throw new Error(`multiple ${kind} artifacts in ${target}: ${fresh.join(", ")}`);
+    }
+
+    for (const file of fresh) {
       // Tauri signs the NSIS installer for the updater (`<setup>.exe.sig`); the
       // msi has no signature and stays a manual download only.
       const signature = await fs.readFile(path.join(target, `${file}.sig`), "utf8").catch(() => undefined);
@@ -50,10 +76,6 @@ export async function buildWindows(options: BuildOptions): Promise<Artifact[]> {
         signature: signature?.trim(),
       });
     }
-  }
-
-  if (artifacts.length === 0 && !options.dryRun) {
-    throw new Error(`no Windows artifacts found in ${bundle}`);
   }
 
   return artifacts;
