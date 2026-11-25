@@ -2171,34 +2171,54 @@ fn record_server_install(game_dir: &Path, target: &PlayTarget, manifest: &Conten
   }
 }
 
-/// A required client mod must be on disk before the game starts; otherwise the
-/// launch would silently open vanilla (or a different version) instead.
+/// A required client mod must be on disk **and** built for this runtime's
+/// Minecraft version; otherwise the launch would silently open vanilla, or a
+/// client patched for another version would be loaded.
 fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest: &ContentManifest) -> Result<(), String> {
   if target.client_mod != "required" {
     return Ok(());
   }
 
-  let present = manifest.files.iter().any(|file| {
+  let server_prefix = format!("mods/{}/", target.server);
+  // `client_mod: required` means the Fasberry client mod itself, not just any
+  // base jar: fabric-api on disk must not make the launch look complete.
+  let base_jar = |file: &ContentFile| {
     file.path.starts_with("mods/")
       && file.path.ends_with(".jar")
-      && !file.path.starts_with(&format!("mods/{}/", target.server))
+      && !file.path.starts_with(&server_prefix)
       && matches!(file.bundle.as_deref(), None | Some("") | Some("base"))
-      && game_dir.join(&file.path).is_file()
-  });
+      && crate::common::safe_content_path(&file.path)
+      && file.path.rsplit('/').next().is_some_and(|name| name.starts_with("fasberry-client"))
+  };
 
-  if present {
+  let matches_runtime = |file: &ContentFile| {
+    base_jar(file)
+      && file_minecraft_allowed(file, &target.runtime.minecraft)
+      && game_dir.join(&file.path).is_file()
+  };
+
+  if manifest.files.iter().any(matches_runtime) {
     return Ok(());
   }
 
-  Err(format!(
-    "{}: {} ({})",
+  let installed_other_version = manifest
+    .files
+    .iter()
+    .any(|file| base_jar(file) && game_dir.join(&file.path).is_file());
+
+  let message = if installed_other_version {
+    crate::tr!(
+      "Клиентский мод установлен, но не для этой версии Minecraft",
+      "The client mod is installed, but not for this Minecraft version"
+    )
+  } else {
     crate::tr!(
       "Клиентский мод не установлен для этой версии",
       "The client mod is not installed for this version"
-    ),
-    target.server,
-    target.runtime.minecraft
-  ))
+    )
+  };
+
+  Err(format!("{message}: {} ({})", target.server, target.runtime.minecraft))
 }
 
 /// Per-server background install state.
@@ -2451,8 +2471,8 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 mod tests {
   use super::{
     api_host_from, build_classpath, catalog_default, content_bundle_version, content_file_allowed,
-    content_mods, masked_args, ticket_host, valid_ticket, Catalog, CatalogServer, ContentFile,
-    ContentManifest,
+    content_mods, enforce_client_mod, masked_args, ticket_host, valid_ticket, Catalog, CatalogServer,
+    ContentFile, ContentManifest, PlayTarget,
   };
   use crate::auth::dash_uuid;
   use crate::mojang::{Artifact, Downloads, Library, LibraryDownloads, VersionManifest};
@@ -2585,6 +2605,59 @@ mod tests {
 
     // Legacy base jars under mods/ are auto-loaded by Fabric, never passed twice.
     assert!(content_mods(&manifest, "bisquite", "1.20.4").is_empty());
+  }
+
+  #[test]
+  fn client_mod_gate_requires_a_build_for_the_runtime_version() {
+    let game_dir = std::env::temp_dir().join(format!("fasberry-client-mod-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&game_dir);
+    std::fs::create_dir_all(game_dir.join("mods")).unwrap();
+    std::fs::write(game_dir.join("mods/fasberry-client-1.20.4.jar"), b"jar").unwrap();
+
+    let target = |minecraft: &str| PlayTarget {
+      server: "lobby".to_string(),
+      runtime: RuntimeDescriptor {
+        minecraft: minecraft.to_string(),
+        loader: "fabric".to_string(),
+        loader_version: Some("0.16.14".to_string()),
+        java_major: 21,
+      },
+      pack: None,
+      client_mod: "required".to_string(),
+    };
+
+    let manifest = ContentManifest {
+      files: vec![ContentFile {
+        path: "mods/fasberry-client-1.20.4.jar".to_string(),
+        hash: String::new(),
+        url: String::new(),
+        bundle: Some("base".to_string()),
+        minecraft: vec!["1.20.4".to_string()],
+      }],
+      bundles: Default::default(),
+    };
+
+    assert!(enforce_client_mod(&game_dir, &target("1.20.4"), &manifest).is_ok());
+
+    let error = enforce_client_mod(&game_dir, &target("1.20.1"), &manifest).unwrap_err();
+    assert!(error.contains("1.20.1"), "{error}");
+
+    // Another base jar on disk is not the client mod: fabric-api alone must not
+    // make a launch look complete.
+    std::fs::write(game_dir.join("mods/fabric-api-0.92.1.jar"), b"jar").unwrap();
+    let only_api = ContentManifest {
+      files: vec![ContentFile {
+        path: "mods/fabric-api-0.92.1.jar".to_string(),
+        hash: String::new(),
+        url: String::new(),
+        bundle: Some("base".to_string()),
+        minecraft: vec!["1.20.4".to_string()],
+      }],
+      bundles: Default::default(),
+    };
+    assert!(enforce_client_mod(&game_dir, &target("1.20.4"), &only_api).is_err());
+
+    let _ = std::fs::remove_dir_all(&game_dir);
   }
 
   #[test]
