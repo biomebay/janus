@@ -41,6 +41,12 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
+      # `tsc` needs src/shared/sprite.gen.ts, which only the vite plugin writes;
+      # a fresh checkout has no sprite, so generate it before type-checking.
+      - name: Generate the icon sprite
+        run: |
+          cp -f .env.public .env
+          bun run build
       - name: Type-check the app
         run: bun run type-check
       - name: Type-check the build tools
