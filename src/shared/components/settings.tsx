@@ -86,7 +86,7 @@ const PasswordChange = () => {
     const currentPass = current()
     const newPass = next()
 
-    if (newPass.length < 6 || newPass.length > 72) {
+    if (newPass.length < 8 || newPass.length > 32) {
       toast.error(m.settings_password_short())
       return
     }

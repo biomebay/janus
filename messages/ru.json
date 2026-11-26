@@ -105,7 +105,7 @@
   "settings_password_changed": "Пароль изменён",
   "settings_password_mismatch": "Пароли не совпадают",
   "settings_password_same": "Новый пароль должен отличаться от текущего",
-  "settings_password_short": "Пароль должен быть от 6 до 72 символов",
+  "settings_password_short": "Пароль должен быть от 8 до 32 символов",
   "settings_password_wrong": "Текущий пароль неверный",
   "settings_password_unsafe": "Пароль слишком простой",
   "settings_password_failed": "Не удалось сменить пароль",
