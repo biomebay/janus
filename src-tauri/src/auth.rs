@@ -53,6 +53,7 @@ pub enum LoginOutcome {
   #[serde(rename = "session")]
   Session {
     nickname: String,
+    #[serde(rename = "expiresAt")]
     expires_at: String,
     avatar: String,
     debug: Option<bool>,

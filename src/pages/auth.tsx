@@ -50,17 +50,16 @@ const AuthTwoFactorForm = () => {
       <TextField class="w-2/3">
         <TextFieldInput
           required
-          inputMode="numeric"
           autocomplete="one-time-code"
           placeholder={m.auth_2fa_code()}
           value={code()}
-          maxLength={6}
-          onInput={(e) => $authState.twoFactor.code(ctx, e.currentTarget.value.replace(/[^0-9]/g, "").slice(0, 6))}
+          maxLength={20}
+          onInput={(e) => $authState.twoFactor.code(ctx, e.currentTarget.value.replace(/[^A-Za-z0-9-]/g, "").toUpperCase().slice(0, 20))}
         />
       </TextField>
       <div class="flex flex-col w-full gap-2 items-center">
         <Button
-          disabled={pending().isPending || code().length !== 6}
+          disabled={pending().isPending || code().length < 6}
           type="submit"
           variant="success"
           class="w-2/3"
