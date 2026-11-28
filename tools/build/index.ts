@@ -93,7 +93,7 @@ if (shouldPublish) {
 }
 
 console.log(
-  `Fasberry ${publishOnly ? "publish" : "build"}: target=${target} channel=${channel} version=${version} arch=${arch}` +
+  `Biomebay ${publishOnly ? "publish" : "build"}: target=${target} channel=${channel} version=${version} arch=${arch}` +
     (dryRun ? " (dry run)" : ""),
 );
 

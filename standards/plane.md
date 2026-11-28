@@ -1,7 +1,7 @@
 # Plane
 
 Work for this repo is tracked in Plane: workspace **modkeep**, project
-**Fasberry** (`FASBERRY`). This file is the label/priority convention and the
+**Biomebay** (`FASBERRY`). This file is the label/priority convention and the
 short recipe for agents. `AGENTS.md` links here.
 
 ## Where things live
@@ -9,7 +9,7 @@ short recipe for agents. `AGENTS.md` links here.
 | Entity | Value | ID |
 |---|---|---|
 | Workspace | modkeep | `cc826215-1001-4f5d-a33d-474ff272a14e` |
-| Project | Fasberry (`FASBERRY`) | `a2c819ff-ba47-48eb-94b1-4d3156373eae` |
+| Project | Biomebay (`FASBERRY`) | `a2c819ff-ba47-48eb-94b1-4d3156373eae` |
 | Base API | `https://api.plane.so/api/v1/workspaces/modkeep` | `X-API-Key` header |
 
 Agent identity is `opencode-agent`, project role **contributor**.

@@ -12,7 +12,7 @@ const server = (over: Record<string, unknown> = {}) => ({
   thumbnail: '',
   players: [],
   available: true,
-  description: 'Главный хаб Fasberry: здесь начинается путешествие по мирам сервера.',
+  description: 'Главный хаб Biomebay: здесь начинается путешествие по мирам сервера.',
   runtime: { minecraft: '1.20.4', loader: 'fabric', loaderVersion: '0.16.14', java: 21 },
   ...over,
 })

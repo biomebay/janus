@@ -134,7 +134,7 @@ export const AppHeader = (props: { minimal?: boolean }) => {
             class="min-w-10 w-10 max-h-10 min-h-10"
           />
           <p class="font-[PIXY] leading-6 text-white self-end text-3xl">
-            Fasberry
+            Biomebay
           </p>
         </div>
         <Show when={!props.minimal}>

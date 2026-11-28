@@ -808,7 +808,7 @@ fn extract_natives(archive: &Path, target: &Path) -> Result<(), String> {
   Ok(())
 }
 
-/// Step 4: custom Fasberry content (configs, mods, resource pack descriptor).
+/// Step 4: custom Biomebay content (configs, mods, resource pack descriptor).
 fn manifest_cache_path() -> PathBuf {
   crate::common::get_game_dir().join("logs").join("manifest.cache.json")
 }
@@ -1317,7 +1317,7 @@ fn launch_game(
     .arg(format!("-Xmx{ram_mb}m"))
     .arg(format!("-Djava.library.path={}", paths.natives.display()))
     .arg("-Djava.net.preferIPv4Stack=true")
-    // Read by the client mod: it prints "Fasberry v<version> · <date>" on the HUD.
+    // Read by the client mod: it prints "Biomebay v<version> · <date>" on the HUD.
     .arg(format!("-Dfasberry.version={}", app.package_info().version))
     .arg(format!(
       "-Dfasberry.build={}",
@@ -2180,7 +2180,7 @@ fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest: &ContentMa
   }
 
   let server_prefix = format!("mods/{}/", target.server);
-  // `client_mod: required` means the Fasberry client mod itself, not just any
+  // `client_mod: required` means the Biomebay client mod itself, not just any
   // base jar: fabric-api on disk must not make the launch look complete.
   let base_jar = |file: &ContentFile| {
     file.path.starts_with("mods/")

@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Fasberry",
+  "productName": "Biomebay",
   "version": "0.2.0",
-  "identifier": "com.fasberry.dev",
+  "identifier": "com.biomebay.launcher",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Fasberry",
+        "title": "Biomebay",
         "width": 1200,
         "height": 640,
         "minWidth": 1200,

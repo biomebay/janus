@@ -19,7 +19,7 @@ is reachable the build gets `0.1.0+<sha>` so artifacts are never ambiguous.
 
 | Target | Where it must run | Output |
 |---|---|---|
-| `macos` | macOS (Tauri bundles cannot be cross-built) | `Fasberry.app` (archived as `.app.tar.gz`) + `.dmg` |
+| `macos` | macOS (Tauri bundles cannot be cross-built) | `Biomebay.app` (archived as `.app.tar.gz`) + `.dmg` |
 | `windows` | Windows | NSIS `.exe` + `.msi` |
 
 `--arch` only affects macOS: `arm64` (default), `x64`, `universal`.

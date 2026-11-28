@@ -1,18 +1,18 @@
 # ![Project Banner](/.github/assets/cover-image.png)
 
-[![Issues](https://img.shields.io/github/issues-raw/ProjectFasberry/janus?color=c78aff&label=issues&style=for-the-badge)](https://github.com/ProjectFasberry/janus/issues)
-![Pull Requests](https://img.shields.io/github/issues-pr-raw/ProjectFasberry/janus?color=c78aff&label=PRs&style=for-the-badge)
-![Contributors](https://img.shields.io/github/contributors/ProjectFasberry/janus?color=c78aff&label=contributors&style=for-the-badge)
-![Code size](https://img.shields.io/github/languages/code-size/ProjectFasberry/janus?color=c78aff&label=code&style=for-the-badge)
-![Commit Activity](https://img.shields.io/github/commit-activity/m/ProjectFasberry/janus?color=c78aff&label=commits&style=for-the-badge)
-![Last Commit](https://img.shields.io/github/last-commit/ProjectFasberry/janus?color=c78aff&label=last%20commit&style=for-the-badge)
-![Release](https://img.shields.io/github/v/release/ProjectFasberry/janus?color=c78aff&label=release&style=for-the-badge)
+[![Issues](https://img.shields.io/github/issues-raw/biomebay/janus?color=c78aff&label=issues&style=for-the-badge)](https://github.com/biomebay/janus/issues)
+![Pull Requests](https://img.shields.io/github/issues-pr-raw/biomebay/janus?color=c78aff&label=PRs&style=for-the-badge)
+![Contributors](https://img.shields.io/github/contributors/biomebay/janus?color=c78aff&label=contributors&style=for-the-badge)
+![Code size](https://img.shields.io/github/languages/code-size/biomebay/janus?color=c78aff&label=code&style=for-the-badge)
+![Commit Activity](https://img.shields.io/github/commit-activity/m/biomebay/janus?color=c78aff&label=commits&style=for-the-badge)
+![Last Commit](https://img.shields.io/github/last-commit/biomebay/janus?color=c78aff&label=last%20commit&style=for-the-badge)
+![Release](https://img.shields.io/github/v/release/biomebay/janus?color=c78aff&label=release&style=for-the-badge)
 
 ---
 
-## Fasberry Launcher
+## Biomebay Launcher
 
-Welcome to the Fasberry Launcher, the desktop client for the Fasberry Minecraft
+Welcome to the Biomebay Launcher, the desktop client for the Biomebay Minecraft
 platform. A Tauri 2 shell around a Solid UI, with the Rust side owning
 authentication, downloads, pack sync and the game process.
 
@@ -31,7 +31,7 @@ authentication, downloads, pack sync and the game process.
   from the content manifest, verified by hash and scoped per client version.
 - **Account without a password in the game** - the launcher session becomes a
   one-time join ticket and a Yggdrasil token, and `authlib-injector` rewrites
-  the session server calls to the Fasberry API.
+  the session server calls to the Biomebay API.
 - **Self-update** - signed artifacts from the release channel, with the launcher
   restarting on its own.
 - **Desktop behaviour** - tray icon, one instance per machine, and the game

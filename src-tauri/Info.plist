@@ -6,7 +6,7 @@
        addresses. Staging builds point at a LAN API, so the prompt needs a
        reason string; prod only talks to public hosts. -->
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Fasberry connects to the game server and the staging API on the local network.</string>
+  <string>Biomebay connects to the game server and the staging API on the local network.</string>
   <!-- The webview loads http://192.168.x.x in staging builds; ATS blocks plain
        HTTP unless local networking is allowed. Public prod traffic stays HTTPS. -->
   <key>NSAppTransportSecurity</key>

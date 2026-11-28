@@ -1,9 +1,9 @@
 # AGENTS.md - working in janus
 
-Fasberry launcher: a Tauri 2 shell around a Solid + Reatom + UnoCSS UI, with the
+Biomebay launcher: a Tauri 2 shell around a Solid + Reatom + UnoCSS UI, with the
 Rust side owning auth, downloads, pack sync and the game process.
 
-Launcher work is tracked in Plane (project Fasberry) - read
+Launcher work is tracked in Plane (project Biomebay) - read
 `standards/plane.md` before creating issues.
 
 ## Hard rules
