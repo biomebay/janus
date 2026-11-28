@@ -22,8 +22,77 @@ interface AuthFormElement extends HTMLFormElement {
 
 type BasicAuthMsg = { value: string, type?: "success" | "error" | "idle" }
 
+const AuthTwoFactorForm = () => {
+  const ctx = useCtx();
+  const code = useAtomAccessor($authState.twoFactor.code);
+  const pending = useAtomAccessor($auth.basic.twoFactor.statusesAtom);
+  const basicMsg = useAtomAccessor($auth.basic.msg);
+
+  const handleSubmit: JSX.EventHandler<HTMLFormElement, SubmitEvent> = (e) => {
+    e.preventDefault()
+    $auth.basic.twoFactor(ctx)
+  }
+
+  const back = () => {
+    $authState.twoFactor.challenge.reset(ctx)
+    $authState.twoFactor.code.reset(ctx)
+    $auth.basic.msg(ctx, null)
+  }
+
+  return (
+    <form onSubmit={handleSubmit} class="flex flex-col items-center gap-8 w-full">
+      <p class="text-white text-2xl font-semibold leading-6 text-center">
+        {m.auth_2fa_title()}
+      </p>
+      <p class="text-neutral-400 text-sm text-center max-w-2/3">
+        {m.auth_2fa_description()}
+      </p>
+      <TextField class="w-2/3">
+        <TextFieldInput
+          required
+          inputMode="numeric"
+          autocomplete="one-time-code"
+          placeholder={m.auth_2fa_code()}
+          value={code()}
+          maxLength={6}
+          onInput={(e) => $authState.twoFactor.code(ctx, e.currentTarget.value.replace(/[^0-9]/g, "").slice(0, 6))}
+        />
+      </TextField>
+      <div class="flex flex-col w-full gap-2 items-center">
+        <Button
+          disabled={pending().isPending || code().length !== 6}
+          type="submit"
+          variant="success"
+          class="w-2/3"
+        >
+          {m.auth_2fa_submit()}
+        </Button>
+        <button
+          type="button"
+          onClick={back}
+          class="text-sm text-neutral-400 hover:text-neutral-50 duration-150"
+        >
+          {m.auth_2fa_back()}
+        </button>
+        <Show when={basicMsg()}>
+          {(msg) => (
+            <Message
+              title={(msg() as BasicAuthMsg).value}
+              variant={(msg() as BasicAuthMsg).type ?? "idle"}
+            />
+          )}
+        </Show>
+      </div>
+    </form>
+  )
+}
+
 const AuthBasicForm = () => {
   const ctx = useCtx();
+  const challenge = useAtomAccessor($authState.twoFactor.challenge);
+
+  if (challenge()) return <AuthTwoFactorForm />
+
   const isDisabled = useAtomAccessor($auth.basic.validate.statusesAtom)
   const basicMsg = useAtomAccessor($auth.basic.msg);
 

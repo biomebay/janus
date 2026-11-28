@@ -113,6 +113,7 @@ pub fn run() {
     .plugin(prevent_default())
     .invoke_handler(tauri::generate_handler![
       auth::auth_login,
+      auth::auth_login_2fa,
       auth::auth_validate,
       auth::auth_change_password,
       auth::auth_logout,

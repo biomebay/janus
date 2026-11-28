@@ -130,5 +130,11 @@
   "settings_category_total": "Total",
   "settings_assets": "Assets",
   "settings_libraries": "Libraries",
-  "settings_disk_hint": "Removes runtimes, mods and packs of servers that are gone from the catalog, plus unused JREs."
+  "settings_disk_hint": "Removes runtimes, mods and packs of servers that are gone from the catalog, plus unused JREs.",
+  "auth_2fa_title": "Two-factor check",
+  "auth_2fa_description": "Enter the code from your authenticator app.",
+  "auth_2fa_code": "Code",
+  "auth_2fa_submit": "Confirm",
+  "auth_2fa_back": "Back",
+  "auth_2fa_invalid": "Invalid code"
 }

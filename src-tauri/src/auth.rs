@@ -47,6 +47,20 @@ struct ApiEnvelope<T> {
   data: T,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum LoginOutcome {
+  #[serde(rename = "session")]
+  Session {
+    nickname: String,
+    expires_at: String,
+    avatar: String,
+    debug: Option<bool>,
+  },
+  #[serde(rename = "requires_2fa")]
+  Requires2fa { challenge: String },
+}
+
 #[derive(Deserialize, Serialize)]
 struct LoginPayload {
   nickname: String,
@@ -103,7 +117,7 @@ fn http() -> Result<reqwest::Client, String> {
 }
 
 #[tauri::command]
-pub async fn auth_login(nickname: String, password: String) -> Result<AuthSession, String> {
+pub async fn auth_login(nickname: String, password: String) -> Result<LoginOutcome, String> {
   let response = http()?
     .post(format!("{}/auth/client/login", api_base()))
     .json(&serde_json::json!({ "nickname": nickname, "password": password }))
@@ -114,6 +128,51 @@ pub async fn auth_login(nickname: String, password: String) -> Result<AuthSessio
   if !response.status().is_success() {
     return Err(match response.status().as_u16() {
       400 => "PASSWORD_OR_LOGIN_INCORRECT".to_string(),
+      status => format!("login failed: {status}"),
+    });
+  }
+
+  let value = response
+    .json::<ApiEnvelope<serde_json::Value>>()
+    .await
+    .map_err(|e| format!("login payload: {e}"))?
+    .data;
+
+  if value.get("requires_2fa").and_then(|flag| flag.as_bool()).unwrap_or(false) {
+    let challenge = value
+      .get("challenge")
+      .and_then(|challenge| challenge.as_str())
+      .ok_or_else(|| "login payload: missing challenge".to_string())?
+      .to_string();
+
+    return Ok(LoginOutcome::Requires2fa { challenge });
+  }
+
+  let payload = serde_json::from_value::<LoginPayload>(value)
+    .map_err(|e| format!("login payload: {e}"))?;
+
+  save_token(&payload.token)?;
+
+  Ok(LoginOutcome::Session {
+    nickname: payload.nickname,
+    expires_at: payload.expires_at,
+    avatar: payload.avatar.unwrap_or_default(),
+    debug: payload.debug,
+  })
+}
+
+#[tauri::command]
+pub async fn auth_login_2fa(challenge: String, code: String) -> Result<AuthSession, String> {
+  let response = http()?
+    .post(format!("{}/auth/client/login/2fa", api_base()))
+    .json(&serde_json::json!({ "challenge": challenge, "code": code }))
+    .send()
+    .await
+    .map_err(|e| format!("network: {e}"))?;
+
+  if !response.status().is_success() {
+    return Err(match response.status().as_u16() {
+      400 => "TWO_FACTOR_INVALID".to_string(),
       status => format!("login failed: {status}"),
     });
   }

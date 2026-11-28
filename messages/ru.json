@@ -130,5 +130,11 @@
   "settings_category_total": "Всего",
   "settings_assets": "Ресурсы",
   "settings_libraries": "Библиотеки",
-  "settings_disk_hint": "Удаляет рантаймы, моды и паки серверов, которых больше нет в каталоге, и неиспользуемые JRE."
+  "settings_disk_hint": "Удаляет рантаймы, моды и паки серверов, которых больше нет в каталоге, и неиспользуемые JRE.",
+  "auth_2fa_title": "Подтверждение входа",
+  "auth_2fa_description": "Введи код из приложения-аутентификатора.",
+  "auth_2fa_code": "Код",
+  "auth_2fa_submit": "Подтвердить",
+  "auth_2fa_back": "Назад",
+  "auth_2fa_invalid": "Неверный код"
 }
