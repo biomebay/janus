@@ -25,7 +25,7 @@ pub fn api_base() -> &'static str {
 /// JVM to resolve it (see `prepare_server_hosts`).
 const SERVER_SUFFIX: &str = ".play.fasberry.fun";
 /// Proxy address the game is routed to. Staging builds point it at the LAN
-/// proxy (`FASBERRY_PROXY_HOST`), prod keeps the public name.
+/// proxy (`PROXY_HOST`), prod keeps the public name.
 fn proxy_host() -> &'static str {
   if crate::common::PROXY_HOST_OVERRIDE.is_empty() {
     "play.fasberry.fun"
@@ -1318,10 +1318,10 @@ fn launch_game(
     .arg(format!("-Djava.library.path={}", paths.natives.display()))
     .arg("-Djava.net.preferIPv4Stack=true")
     // Read by the client mod: it prints "Biomebay v<version> · <date>" on the HUD.
-    .arg(format!("-Dfasberry.version={}", app.package_info().version))
+    .arg(format!("-Dbiomebay.version={}", app.package_info().version))
     .arg(format!(
-      "-Dfasberry.build={}",
-      option_env!("FASBERRY_BUILD_DATE").unwrap_or("")
+      "-Dbiomebay.build={}",
+      option_env!("BUILD_DATE").unwrap_or("")
     ))
     // Rewrites the session server (join/hasJoined) to our API.
     .arg(format!(
@@ -2609,7 +2609,7 @@ mod tests {
 
   #[test]
   fn client_mod_gate_requires_a_build_for_the_runtime_version() {
-    let game_dir = std::env::temp_dir().join(format!("fasberry-client-mod-{}", std::process::id()));
+    let game_dir = std::env::temp_dir().join(format!("janus-client-mod-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&game_dir);
     std::fs::create_dir_all(game_dir.join("mods")).unwrap();
     std::fs::write(game_dir.join("mods/fasberry-client-1.20.4.jar"), b"jar").unwrap();
@@ -2678,7 +2678,7 @@ mod tests {
 
   #[test]
   fn classpath_contains_only_the_runtime_libraries() {
-    let game_dir = std::env::temp_dir().join(format!("fasberry-cp-{}", std::process::id()));
+    let game_dir = std::env::temp_dir().join(format!("janus-cp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&game_dir);
 
     let wanted = "net/example/wanted/1.0/wanted-1.0.jar";
@@ -2707,7 +2707,7 @@ mod tests {
 
   #[test]
   fn classpath_fails_when_a_library_was_not_installed() {
-    let game_dir = std::env::temp_dir().join(format!("fasberry-cp-missing-{}", std::process::id()));
+    let game_dir = std::env::temp_dir().join(format!("janus-cp-missing-{}", std::process::id()));
     let paths = runtime_paths(&game_dir);
     let manifest = manifest_with(vec![library(
       "net.example:missing:1.0",

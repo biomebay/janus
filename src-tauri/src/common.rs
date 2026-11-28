@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-pub const FOLDER_NAME: &str = ".fasberry";
+pub const FOLDER_NAME: &str = ".biomebay";
 
 /// One cancellable pipeline: a launch, a background prefetch or a pack update.
 /// Each flow owns its flag, so stopping a prefetch cannot abort an active
@@ -52,7 +52,7 @@ impl Job {
 /// Sentinel error the UI recognizes as "the player pressed stop". It carries no
 /// message on purpose: a cancel is not a failure, so it must not be shown as an
 /// error toast or get the "see the log" suffix.
-pub const CANCELLED: &str = "__fasberry_cancelled__";
+pub const CANCELLED: &str = "__janus_cancelled__";
 
 pub fn cancelled_error() -> String {
   CANCELLED.to_string()
@@ -78,7 +78,7 @@ pub async fn cancel_signal(job: Job) {
 include!(concat!(env!("OUT_DIR"), "/build_env.rs"));
 
 /// Public API origin. Overridden at build time for staging builds
-/// (`FASBERRY_API_BASE`), so binary artifacts keep talking to prod by default.
+/// (`API_BASE`), so binary artifacts keep talking to prod by default.
 pub fn api_base() -> &'static str {
   if API_BASE_OVERRIDE.is_empty() {
     "https://api.fasberry.fun"
@@ -87,7 +87,7 @@ pub fn api_base() -> &'static str {
   }
 }
 
-/// Public object-storage origin (`FASBERRY_VOLUME_URL` at build time).
+/// Public object-storage origin (`VOLUME_URL` at build time).
 pub fn volume_base() -> &'static str {
   if VOLUME_BASE_OVERRIDE.is_empty() {
     "https://volume.fasberry.fun"
@@ -127,7 +127,7 @@ pub fn http_client() -> Result<&'static reqwest::Client, String> {
   CLIENT
     .get_or_init(|| {
       reqwest::Client::builder()
-        .user_agent("fasberry-launcher/0.1.0")
+        .user_agent("biomebay-janus/0.1.0")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(180))
         .tcp_keepalive(Duration::from_secs(30))

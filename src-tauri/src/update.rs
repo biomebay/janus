@@ -1,7 +1,7 @@
 //! Launcher self-update through `tauri-plugin-updater`.
 //!
 //! The endpoint and the public key are baked into the binary by `tools/build`
-//! (`--config` + `FASBERRY_UPDATER_ENABLED`), so the launcher itself never talks
+//! (`--config` + `UPDATER_ENABLED`), so the launcher itself never talks
 //! to the bucket: it reads `<api>/releases/<channel>/latest.json` and follows the
 //! signed artifact URL from there.
 

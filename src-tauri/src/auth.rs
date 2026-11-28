@@ -1,7 +1,7 @@
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 
-const KEYRING_SERVICE: &str = "fun.fasberry.launcher";
+const KEYRING_SERVICE: &str = "janus";
 const KEYRING_ACCOUNT: &str = "session-token";
 
 fn entry() -> Result<Entry, String> {
@@ -27,7 +27,7 @@ pub fn delete_token() -> Result<(), String> {
 /// API origin: the build-time value (`--api`, staging) with an optional runtime
 /// override for debugging. `common::api_base` stays the single source of truth.
 pub fn api_base() -> String {
-  std::env::var("FASBERRY_API_URL").unwrap_or_else(|_| crate::common::api_base().to_string())
+  std::env::var("API_URL").unwrap_or_else(|_| crate::common::api_base().to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,7 +111,7 @@ struct ValidatePayload {
 
 fn http() -> Result<reqwest::Client, String> {
   reqwest::Client::builder()
-    .user_agent("fasberry-launcher/0.1.0")
+    .user_agent("biomebay-janus/0.1.0")
     .timeout(std::time::Duration::from_secs(15))
     .build()
     .map_err(|e| e.to_string())

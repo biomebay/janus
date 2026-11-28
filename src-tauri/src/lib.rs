@@ -68,10 +68,10 @@ fn install_panic_hook() {
   std::panic::set_hook(Box::new(|info| {
     let message = format!("{info}");
 
-    eprintln!("[fasberry] panic: {message}");
+    eprintln!("[biomebay] panic: {message}");
 
     if let Some(base) = directories::BaseDirs::new() {
-      let dir = base.data_dir().join("fasberry");
+      let dir = base.data_dir().join("biomebay");
       let _ = std::fs::create_dir_all(&dir);
       let _ = std::fs::write(dir.join("crash.log"), format!("{message}\n"));
     }
@@ -145,7 +145,7 @@ pub fn run() {
     .run(tauri::generate_context!());
 
   if let Err(error) = result {
-    eprintln!("[fasberry] failed to start: {error}");
+    eprintln!("[biomebay] failed to start: {error}");
     std::process::exit(1);
   }
 }
