@@ -16,14 +16,13 @@ export type AuthSession = {
   expiresAt: string,
   /** Absolute URL of the player head served by the API. */
   avatar?: string,
-  /** Server-side switch: also enables launcher debug mode. */
   debug?: boolean,
 }
 
 const VARIANTS = [
-  { title: m.auth_variant_basic(), origin: "basic", event: () => { } },
-  { title: m.auth_variant_qr(), origin: "qr", event: () => { } },
-  { title: m.auth_variant_game(), origin: "game", event: () => { } },
+  { title: m.auth_variant_basic(), origin: "basic" },
+  { title: m.auth_variant_qr(), origin: "qr" },
+  { title: m.auth_variant_game(), origin: "game" },
 ] as const
 
 function persistSession(session: AuthSession) {
@@ -56,11 +55,6 @@ export const $authState = atom(null, "authState").pipe(
     )
   }))
 )
-$authState.variant.onChange((_ctx, data) => {
-  const event = VARIANTS.find(d => d.origin === data)?.event
-  event?.()
-})
-
 type BasicAuthMsg = { value: string, type?: "success" | "error" | "idle" }
 
 export const $auth = atom(null, "auth").pipe(

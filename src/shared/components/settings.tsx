@@ -1,14 +1,21 @@
 import { useCtx } from "@reatom/npm-solid-js"
 import { $appearance } from "./appearance.model"
-import { $appState } from "../app.model"
+import { $appState } from "./app.model"
 import { PackChip } from "./pack"
 import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer"
 import { Label } from "../ui/label"
 import { Separator } from "../ui/separator"
-import { Slider, SliderFill, SliderLabel, SliderThumb, SliderTrack } from "../ui/slider"
-import { Component, createSignal, For, JSX, onMount, Show, splitProps } from "solid-js"
-import { $settings, openSettingsPage, SYSTEM_EVENTS } from "./settings.model"
-import { $content, $disk, $dwnld, $game, $prefetch, $serverStatus } from "./main.model"
+import {
+  Slider, SliderFill, SliderLabel, SliderThumb, SliderTrack
+} from "../ui/slider"
+import {
+  Component, createSignal,
+  For, JSX, onCleanup, onMount, Show, splitProps
+} from "solid-js"
+import { $settings } from "./settings.model"
+import {
+  $content, $disk, $dwnld, $game, $prefetch, $serverStatus
+} from "./main.model"
 import { m } from "../../paraglide/messages"
 import { getLocale, setLocale } from "../../paraglide/runtime"
 import { Button } from "../ui/button"
@@ -16,16 +23,18 @@ import { tv, VariantProps } from "tailwind-variants"
 import { cn } from "../lib/cn"
 import { atom } from "@reatom/core"
 import { useAtomAccessor } from "../lib/utils"
-import { toast } from "solid-sonner"
 import { formatBytes } from "../lib/format"
+import { LocaleFlag } from "../ui/locale-flag"
+import { PlayerAvatar } from "../ui/avatar"
 
 type SelectTargetButtonProps = JSX.ButtonHTMLAttributes<HTMLButtonElement> &
-VariantProps<typeof selectTargetButtonVariants> & {
-  children?: JSX.Element;
-};
+  VariantProps<typeof selectTargetButtonVariants> & {
+    children?: JSX.Element;
+  };
 
 const selectTargetButtonVariants = tv({
-  base: `flex border-2 items-center bg-neutral-600 w-16 h-16 overflow-hidden rounded-xl`,
+  base: `flex border-2 items-center bg-neutral-600 w-16 h-16
+    overflow-hidden rounded-xl`,
   variants: {
     variant: {
       default: "border-transparent",
@@ -56,7 +65,8 @@ const $bgIsActive = (id: number) => atom((ctx) => ctx.spy($appearance.bgImg).id 
 const Category: Component<{ title: string, children: JSX.Element }> = (props) => (
   <section class="flex flex-col gap-4 w-full">
     <div class="flex items-center gap-4 w-full">
-      <Label class="text-white/60 text-sm font-semibold uppercase tracking-wide whitespace-nowrap">
+      <Label class="text-white/60 text-sm font-semibold
+        uppercase tracking-wide whitespace-nowrap">
         {props.title}
       </Label>
       <Separator />
@@ -67,131 +77,82 @@ const Category: Component<{ title: string, children: JSX.Element }> = (props) =>
   </section>
 )
 
-const PASSWORD_ERRORS: Record<string, string> = {
-  PASSWORD_OR_LOGIN_INCORRECT: m.settings_password_wrong(),
-  PASSWORD_IS_UNSAFE: m.settings_password_unsafe(),
-  UNAUTHORIZED: m.settings_password_failed(),
-}
+const LOCALES = [
+  { id: "ru", label: "Русский" },
+  { id: "en", label: "English" },
+] as const
 
-const PasswordChange = () => {
-  const ctx = useCtx()
-  const statuses = useAtomAccessor($settings.changePassword.statusesAtom)
-  const [current, setCurrent] = createSignal("")
-  const [next, setNext] = createSignal("")
-  const [repeat, setRepeat] = createSignal("")
-
-  const submit = async (event: Event) => {
-    event.preventDefault()
-
-    const currentPass = current()
-    const newPass = next()
-
-    if (newPass.length < 8 || newPass.length > 32) {
-      toast.error(m.settings_password_short())
-      return
-    }
-
-    if (currentPass === newPass) {
-      toast.error(m.settings_password_same())
-      return
-    }
-
-    if (newPass !== repeat()) {
-      toast.error(m.settings_password_mismatch())
-      return
-    }
-
-    try {
-      await $settings.changePassword(ctx, { currentPass, newPass })
-      setCurrent("")
-      setNext("")
-      setRepeat("")
-      toast.success(m.settings_password_changed())
-    } catch (error) {
-      const code = String(error)
-      toast.error(PASSWORD_ERRORS[code] ?? m.settings_password_failed())
-    }
-  }
-
-  const field = (
-    value: () => string,
-    setter: (value: string) => void,
-    placeholder: string,
-  ) => (
-    <input
-      type="password"
-      autocomplete="new-password"
-      class="flex-1 bg-neutral-700 rounded-xl px-3 py-2 text-white text-sm outline-none"
-      placeholder={placeholder}
-      value={value()}
-      onInput={(e) => setter(e.currentTarget.value)}
-    />
-  )
+/** A scrollable list instead of one button per language. */
+const LocaleSelect = () => {
+  const [open, setOpen] = createSignal(false)
+  const current = () => LOCALES.find((locale) => locale.id === getLocale()) ?? LOCALES[0]
 
   return (
-    <form class="flex flex-col gap-3 w-full" onSubmit={submit}>
-      {field(current, setCurrent, m.settings_password_current())}
-      {field(next, setNext, m.settings_password_new())}
-      {field(repeat, setRepeat, m.settings_password_repeat())}
-      <Button
-        class="h-10 px-4 self-end"
-        type="submit"
-        disabled={statuses().isPending}
+    <div class="relative w-full max-w-64">
+      <Show when={open()}>
+        <div class="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+      </Show>
+      <button
+        type="button"
+        class="relative z-20 flex h-11 w-full items-center gap-3
+        rounded-xl bg-neutral-800 px-3 text-white hover:bg-neutral-700"
+        onClick={() => setOpen(!open())}
       >
-        {m.settings_password_submit()}
-      </Button>
-    </form>
+        <LocaleFlag locale={current().id} class="h-4 w-6" />
+        <span class="flex-1 text-left text-sm font-medium">{current().label}</span>
+        <span class={`text-white/50 transition-transform ${open() ? "rotate-180" : ""}`}>
+          ⌄
+        </span>
+      </button>
+      <Show when={open()}>
+        <div class="absolute inset-x-0 top-full z-20 mt-2 max-h-56
+          overflow-y-auto rounded-xl border border-white/10 bg-neutral-900 p-1 shadow-xl">
+          <For each={LOCALES}>
+            {(locale) => (
+              <button
+                type="button"
+                class="flex w-full items-center gap-3 rounded-lg
+                px-3 py-2 text-sm text-white hover:bg-white/10"
+                onClick={() => {
+                  setLocale(locale.id)
+                  document.documentElement.lang = locale.id
+                  setOpen(false)
+                }}
+              >
+                <LocaleFlag locale={locale.id} class="h-4 w-6" />
+                <span class="flex-1 text-left">{locale.label}</span>
+                <Show when={getLocale() === locale.id}>
+                  <span class="text-green-400">✓</span>
+                </Show>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
   )
 }
 
 const Account = () => {
-  const ctx = useCtx()
   const nickname = localStorage.getItem("nickname") ?? ""
   const avatar = localStorage.getItem("avatar") ?? ""
 
   return (
-    <>
-      <div class="flex items-center gap-3 w-full">
-        <Show
-          when={avatar}
-          fallback={
-            <div class="size-12 rounded-xl bg-neutral-600 flex items-center justify-center text-lg font-semibold uppercase">
-              {nickname.slice(0, 1) || "?"}
-            </div>
-          }
-        >
-          <img src={avatar} alt="" class="size-12 rounded-xl object-cover" />
-        </Show>
-        <div class="flex flex-col">
-          <p class="text-white text-xl font-medium leading-6">{nickname || "—"}</p>
-        </div>
+    <div class="flex items-center gap-3 w-full">
+      <PlayerAvatar
+        src={avatar}
+        nickname={nickname || "?"}
+        class="size-12 rounded-xl object-cover"
+        fallbackClass="size-12 rounded-xl text-lg"
+      />
+      <div class="flex flex-col">
+        <p class="text-white text-xl font-medium leading-6">{nickname || "—"}</p>
       </div>
-      <div class="flex items-center justify-between w-full">
-        <p class="text-white text-xl font-medium">{m.settings_password()}</p>
-        <Button class="h-9 px-4" onClick={() => openSettingsPage(ctx, "password")}>
-          {m.settings_password_submit()}
-        </Button>
-      </div>
-    </>
+    </div>
   )
 }
 
-/** One nested page inside the settings drawer, with its own header. */
-const NestedPageHeader: Component<{ title: string, onBack: () => void }> = (props) => (
-  <div class="flex items-center gap-4 w-full">
-    <Button class="h-9 px-4" onClick={props.onBack}>
-      {m.nav_back()}
-    </Button>
-    <p class="text-white text-xl font-medium">{props.title}</p>
-  </div>
-)
-
-const DiskRow = (props: { label: string, value: number }) => (
-  <div class="flex items-center justify-between w-full text-sm">
-    <span class="text-white/60">{props.label}</span>
-    <span class="text-white">{formatBytes(props.value)}</span>
-  </div>
-)
+const DISK_COLORS = ["#f97316", "#22c55e", "#3b82f6", "#a855f7", "#eab308", "#ef4444"]
 
 const DiskPanel = () => {
   const ctx = useCtx()
@@ -204,18 +165,85 @@ const DiskPanel = () => {
   const loading = () => usageStatus()?.isPending ?? false
   const cleaning = () => cleanupStatus()?.isPending ?? false
 
+  const parts = () => {
+    const data = usage()
+    if (!data) return []
+
+    return [
+      { label: m.settings_disk_runtimes(), value: data.runtimes, color: DISK_COLORS[0] },
+      { label: m.settings_assets(), value: data.assets, color: DISK_COLORS[1] },
+      { label: m.settings_libraries(), value: data.libraries, color: DISK_COLORS[2] },
+      { label: m.settings_disk_mods(), value: data.mods, color: DISK_COLORS[3] },
+      { label: m.settings_java(), value: data.java, color: DISK_COLORS[4] },
+      { label: m.settings_disk_packs(), value: data.packs, color: DISK_COLORS[5] },
+    ]
+  }
+
+  const total = () => parts().reduce((sum, part) => sum + part.value, 0)
+  const radius = 42
+  const circumference = 2 * Math.PI * radius
+
+  // One arc per non-empty category; zero-size slices would draw a dot.
+  const segments = () => {
+    const sum = total() || 1
+    let offset = 0
+
+    return parts()
+      .filter((part) => part.value > 0)
+      .map((part) => {
+        const length = (part.value / sum) * circumference
+        const segment = { ...part, length, offset }
+        offset += length
+        return segment
+      })
+  }
+
   return (
     <div class="flex flex-col gap-3 w-full">
-      <Show when={usage()} fallback={<p class="text-sm text-white/50">{loading() ? "…" : "—"}</p>}>
+      <Show
+        when={usage()}
+        fallback={<p class="text-sm text-white/50">{loading() ? "…" : "—"}</p>}
+      >
         {(data) => (
-          <div class="flex flex-col gap-1 w-full rounded-xl bg-neutral-800/50 p-3">
-            <DiskRow label={m.settings_category_total()} value={data().total} />
-            <DiskRow label={m.settings_disk_runtimes()} value={data().runtimes} />
-            <DiskRow label={m.settings_assets()} value={data().assets} />
-            <DiskRow label={m.settings_libraries()} value={data().libraries} />
-            <DiskRow label={m.settings_disk_mods()} value={data().mods} />
-            <DiskRow label={m.settings_java()} value={data().java} />
-            <DiskRow label={m.settings_disk_packs()} value={data().packs} />
+          <div class="flex flex-col items-center gap-4 w-full rounded-xl bg-neutral-800/50 p-4">
+            <div class="relative size-52">
+              <svg viewBox="0 0 100 100" class="size-full -rotate-90">
+                <circle cx="50" cy="50" r={radius} fill="none" stroke="#262626" stroke-width="12" />
+                <For each={segments()}>
+                  {(segment) => (
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r={radius}
+                      fill="none"
+                      stroke={segment.color}
+                      stroke-width="12"
+                      stroke-dasharray={`${segment.length} ${circumference - segment.length}`}
+                      stroke-dashoffset={-segment.offset}
+                    />
+                  )}
+                </For>
+              </svg>
+              <div class="absolute inset-0 flex flex-col items-center justify-center">
+                <span class="text-xs uppercase text-white/50">
+                  {m.settings_category_total()}
+                </span>
+                <span class="text-lg font-semibold text-white">
+                  {formatBytes(data().total)}
+                </span>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 gap-x-6 gap-y-1 w-full text-xs sm:grid-cols-2">
+              <For each={segments()}>
+                {(segment) => (
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span class="size-2 shrink-0 rounded-full" style={{ background: segment.color }} />
+                    <span class="min-w-0 truncate text-white/60">{segment.label}</span>
+                    <span class="ml-auto text-white">{formatBytes(segment.value)}</span>
+                  </div>
+                )}
+              </For>
+            </div>
           </div>
         )}
       </Show>
@@ -245,9 +273,31 @@ export const Settings = () => {
   const gamePid = useAtomAccessor($game.pid);
   const servers = useAtomAccessor($serverStatus.fetch.dataAtom);
   const bundles = useAtomAccessor($content.bundles);
-  const page = useAtomAccessor($settings.page)
   const launching = useAtomAccessor($dwnld.isActive)
   const prefetchStates = useAtomAccessor($prefetch.states)
+
+  // Debug stays hidden: five taps on the version within a couple of seconds
+  // toggle it, so support can turn it on without another control in the list.
+  const [taps, setTaps] = createSignal(0)
+  let tapTimer: ReturnType<typeof setTimeout> | undefined
+
+  const tapVersion = () => {
+    if (tapTimer) clearTimeout(tapTimer)
+    tapTimer = setTimeout(() => setTaps(0), 2500)
+
+    const next = taps() + 1
+    if (next >= 5) {
+      setTaps(0)
+      $settings.debug(ctx, !debug())
+      return
+    }
+
+    setTaps(next)
+  }
+
+  onCleanup(() => {
+    if (tapTimer) clearTimeout(tapTimer)
+  })
 
   // The game directory and JVM cannot change while files are being installed
   // or a launch is being prepared.
@@ -256,8 +306,8 @@ export const Settings = () => {
 
   return (
     <Drawer side="top" open={isOpen()} onOpenChange={v => $settings.isOpen(ctx, v)}>
-      <DrawerTrigger class="z-60 relative pointer-events-auto">
-        <div class='flex bg-white/10 h-8 rounded-xl hover:bg-white/20 px-3 py-1 cursor-pointer'>
+      <DrawerTrigger class="z-80 relative pointer-events-auto">
+        <div class='flex bg-white/10 h-8 rounded-xl hover:bg-white/20 px-4 py-1 cursor-pointer'>
           <p class="leading-6 select-none text-base font-semibold text-white">
             {isOpen() ? m.nav_back() : m.nav_settings()}
           </p>
@@ -265,17 +315,6 @@ export const Settings = () => {
       </DrawerTrigger>
       <DrawerContent withResizer={false} class="flex h-dvh w-full overflow-y-auto pt-24 pb-10">
         <div class="m-auto flex flex-col items-center gap-8 w-[60%]">
-          <Show when={page() === "password"}>
-            <div class="flex flex-col gap-4 w-full">
-              <NestedPageHeader
-                title={m.settings_password()}
-                onBack={() => openSettingsPage(ctx, "root")}
-              />
-              <Separator />
-              <PasswordChange />
-            </div>
-          </Show>
-          <Show when={page() === "root"}>
           <Category title={m.settings_category_account()}>
             <Account />
           </Category>
@@ -305,19 +344,28 @@ export const Settings = () => {
               <div class="flex flex-col gap-2 w-full pt-4">
                 <div class="flex items-center w-full justify-between gap-2">
                   <p class="text-white text-xl font-medium">{m.settings_game_dir()}</p>
-                  <Button class="h-9 px-4" disabled={pathsLocked()} onClick={() => $settings.gameDirOpen(ctx)}>
+                  <Button
+                    class="h-9 px-4"
+                    disabled={pathsLocked()}
+                    onClick={() => $settings.gameDirOpen(ctx)}
+                  >
                     {m.settings_open()}
                   </Button>
                 </div>
                 <div class="flex gap-2 w-full">
                   <input
-                    class="flex-1 bg-neutral-700 rounded-xl px-3 py-2 text-white text-sm outline-none disabled:opacity-50"
+                    class="flex-1 bg-neutral-700 rounded-xl px-3
+                    py-2 text-white text-sm outline-none disabled:opacity-50"
                     value={gameDir()}
                     disabled={pathsLocked()}
                     spellcheck={false}
                     onInput={(e) => $settings.gameDir(ctx, e.currentTarget.value)}
                   />
-                  <Button class="h-10 px-4" disabled={pathsLocked()} onClick={() => $settings.gameDirSet(ctx, gameDir())}>
+                  <Button
+                    class="h-10 px-4"
+                    disabled={pathsLocked()}
+                    onClick={() => $settings.gameDirSet(ctx, gameDir())}
+                  >
                     {m.settings_save()}
                   </Button>
                 </div>
@@ -326,13 +374,18 @@ export const Settings = () => {
                 <p class="text-white text-xl font-medium">{m.settings_java()}</p>
                 <div class="flex gap-2 w-full">
                   <input
-                    class="flex-1 bg-neutral-700 rounded-xl px-3 py-2 text-white text-sm outline-none disabled:opacity-50"
+                    class="flex-1 bg-neutral-700 rounded-xl
+                    px-3 py-2 text-white text-sm outline-none disabled:opacity-50"
                     value={javaPath()}
                     disabled={pathsLocked()}
                     spellcheck={false}
                     onInput={(e) => $settings.javaPath(ctx, e.currentTarget.value)}
                   />
-                  <Button class="h-10 px-4" disabled={pathsLocked()} onClick={() => $settings.javaSet(ctx, javaPath())}>
+                  <Button
+                    class="h-10 px-4"
+                    disabled={pathsLocked()}
+                    onClick={() => $settings.javaSet(ctx, javaPath())}
+                  >
                     {m.settings_save()}
                   </Button>
                 </div>
@@ -358,8 +411,16 @@ export const Settings = () => {
                       {(bg) => {
                         const isActive = useAtomAccessor($bgIsActive(bg.id))
                         return (
-                          <SelectTargetButton variant={isActive() ? "active" : "default"} onClick={() => $settings.background.select(ctx, bg.id)}>
-                            <img src={bg.url} alt={bg.title} loading="lazy" class="object-cover h-full w-full" />
+                          <SelectTargetButton
+                            variant={isActive() ? "active" : "default"}
+                            onClick={() => $settings.background.select(ctx, bg.id)}
+                          >
+                            <img
+                              src={bg.url}
+                              alt={bg.title ?? ""}
+                              loading="lazy"
+                              class="object-cover h-full w-full"
+                            />
                           </SelectTargetButton>
                         )
                       }}
@@ -372,65 +433,15 @@ export const Settings = () => {
               <Label class="text-white text-xl font-medium">
                 {m.settings_locale()}
               </Label>
-              <div class="flex gap-2">
-                <For each={["ru", "en"] as const}>
-                  {(locale) => (
-                    <Button
-                      class="h-9 px-4 uppercase"
-                      variant={getLocale() === locale ? "success" : "default"}
-                      onClick={() => {
-                        setLocale(locale)
-                        document.documentElement.lang = locale
-                      }}
-                    >
-                      {locale}
-                    </Button>
-                  )}
-                </For>
-              </div>
+              <LocaleSelect />
             </div>
           </Category>
           <Category title={m.settings_category_extra()}>
-            <div class="flex flex-col gap-2 w-full">
-              <div class="grid grid-cols-2 auto-rows-auto w-full gap-2">
-                <For each={SYSTEM_EVENTS}>
-                  {({ event, label }) => (
-                    <Button class="h-12 w-full text-lg" onClick={() => event(ctx)}>
-                      {label}
-                    </Button>
-                  )}
-                </For>
-              </div>
-            </div>
-            <div class="flex flex-col gap-2 w-full">
-              <div class="flex items-center justify-between w-full">
-                <Label class="text-white text-xl font-medium">
-                  {m.settings_debug()}
-                </Label>
-                <Button class="h-9 px-4" onClick={() => $settings.debug(ctx, !debug())}>
-                  {debug() ? m.settings_disable() : m.settings_enable()}
-                </Button>
-              </div>
-              <Show when={debug()}>
-                <div class="flex flex-col gap-2 w-full text-[12px] text-white/70">
-                  <p>{m.settings_debug_build()}: {version()} ({channel()})</p>
-                  <p>{m.settings_debug_game_dir()}: {gameDir()}</p>
-                  <p>{m.settings_java()}: {javaPath()}</p>
-                  <p>{m.settings_debug_pid()}: {gamePid() ?? "—"}</p>
-                  <p class="pt-2 text-white/50">{m.settings_debug_bundles()}</p>
-                  <pre class="bg-black/50 p-2 max-h-32 overflow-auto whitespace-pre-wrap">{JSON.stringify(bundles(), null, 2)}</pre>
-                  <p class="pt-2 text-white/50">{m.settings_debug_servers()}</p>
-                  <pre class="bg-black/50 p-2 max-h-56 overflow-auto whitespace-pre-wrap">{JSON.stringify(servers(), null, 2)}</pre>
-                  <div class="pt-2">
-                    <PackChip />
-                  </div>
-                </div>
-              </Show>
-            </div>
-            <div class="flex items-center gap-2 w-full">
-              <Label class="text-white text-xl font-medium">
-                {m.settings_version()}
-              </Label>
+            <div
+              class="flex items-center gap-2 w-full cursor-pointer select-none"
+              onClick={tapVersion}
+            >
+              <p class="text-white text-xl font-medium">{m.settings_version()}</p>
               <div class="flex items-center justify-center bg-neutral-700 rounded-xl px-3 py-1">
                 <p class="text-[14px]">
                   {version() || "—"}
@@ -442,8 +453,33 @@ export const Settings = () => {
                 </p>
               </div>
             </div>
+            <Show when={debug()}>
+              <div class="flex flex-col gap-2 w-full text-[12px] text-white/70">
+                <p>{m.settings_debug_build()}: {version()} ({channel()})</p>
+                <p>{m.settings_debug_game_dir()}: {gameDir()}</p>
+                <p>{m.settings_java()}: {javaPath()}</p>
+                <p>{m.settings_debug_pid()}: {gamePid() ?? "—"}</p>
+                <p class="pt-2 text-white/50">{m.settings_debug_bundles()}</p>
+                <pre class="bg-black/50 p-2 max-h-32 overflow-auto whitespace-pre-wrap">
+                  {JSON.stringify(bundles(), null, 2)}
+                </pre>
+                <p class="pt-2 text-white/50">{m.settings_debug_servers()}</p>
+                <pre class="bg-black/50 p-2 max-h-56 overflow-auto whitespace-pre-wrap">
+                  {JSON.stringify(servers(), null, 2)}
+                </pre>
+                <div class="pt-2">
+                  <PackChip />
+                </div>
+              </div>
+            </Show>
           </Category>
-          </Show>
+          <Button
+            variant="destructive"
+            class="h-12 w-full text-lg"
+            onClick={() => $settings.logout(ctx)}
+          >
+            {m.settings_logout()}
+          </Button>
         </div>
       </DrawerContent>
     </Drawer>

@@ -48,7 +48,13 @@ export const $pack = atom(null, "pack").pipe(
       )
       $packState.check(ctx, res)
       return res
-    }, `${name}.check`).pipe(
+    }, {
+      name: `${name}.check`,
+      onReject: (ctx, e) => {
+        $packState.check(ctx, { status: "unknown", reason: String(e) })
+        toast.error(m.pack_error({ error: String(e) }))
+      },
+    }).pipe(
       withStatusesAtom(),
     ),
     update: reatomAsync(async (ctx): Promise<PackMetaPayload> => {
@@ -64,27 +70,22 @@ export const $pack = atom(null, "pack").pipe(
         throw new Error(res.reason)
       }
       return res.status === "current" ? res.meta : res.remote
-    }, `${name}.update`).pipe(
+    }, {
+      name: `${name}.update`,
+      onFulfill: (_ctx, meta) => {
+        toast.success(m.pack_updated({ version: meta.version }))
+      },
+      onReject: (ctx, e) => {
+        $packState.progress(ctx, null)
+        toast.error(m.pack_error({ error: String(e) }))
+      },
+    }).pipe(
       withStatusesAtom(),
     ),
   }))
 )
 export const $packChecking = atom((ctx) => Boolean(ctx.spy($pack.check.statusesAtom).isPending), "packChecking")
 export const $packUpdating = atom((ctx) => Boolean(ctx.spy($pack.update.statusesAtom).isPending), "packUpdating")
-
-$pack.check.onReject.onCall((ctx, e) => {
-  $packState.check(ctx, { status: "unknown", reason: String(e) })
-  toast.error(m.pack_error({ error: String(e) }))
-})
-
-$pack.update.onFulfill.onCall((_ctx, meta) => {
-  toast.success(m.pack_updated({ version: meta.version }))
-})
-
-$pack.update.onReject.onCall((ctx, e) => {
-  $packState.progress(ctx, null)
-  toast.error(m.pack_error({ error: String(e) }))
-})
 
 export const $packLabel = atom((ctx) => {
   const check = ctx.spy($packState.check)

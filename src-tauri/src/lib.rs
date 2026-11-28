@@ -115,7 +115,6 @@ pub fn run() {
       auth::auth_login,
       auth::auth_login_2fa,
       auth::auth_validate,
-      auth::auth_change_password,
       auth::auth_logout,
       commands::play_action,
       commands::prefetch,

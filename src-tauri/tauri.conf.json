@@ -46,7 +46,9 @@
           "'self'",
           "asset:",
           "data:",
-          "https://volume.fasberry.fun"
+          "https://volume.fasberry.fun",
+          "https://api.fasberry.fun",
+          "https://mc-heads.net"
         ]
       },
       "devCsp": {
@@ -73,7 +75,9 @@
           "'self'",
           "asset:",
           "data:",
-          "https://volume.fasberry.fun"
+          "https://volume.fasberry.fun",
+          "https://api.fasberry.fun",
+          "https://mc-heads.net"
         ]
       }
     }

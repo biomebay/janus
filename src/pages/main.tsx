@@ -336,21 +336,21 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
       </div>
 
       <Show when={props.runtime?.minecraft}>
-        <span class="absolute top-1.5 right-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white/80">
+        <span class="absolute top-1.5 right-1.5 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-white/80">
           {props.runtime?.minecraft}
         </span>
       </Show>
 
       <Show when={failed()}>
         <span
-          class="absolute top-1.5 left-1.5 rounded-md bg-amber-500 px-1 text-xs font-bold text-black"
+          class="absolute top-1.5 left-1.5 rounded-md bg-amber-500 px-1.5 text-xs font-bold text-black"
           title={install()?.error ?? ""}
         >
           !
         </span>
       </Show>
 
-      <div class="flex shrink-0 flex-col p-2 items-start justify-center w-full bg-black">
+      <div class="flex shrink-0 flex-col px-3 py-2 items-start justify-center w-full bg-black">
         <p class="w-full truncate font-semibold">
           {props.fullname}
         </p>

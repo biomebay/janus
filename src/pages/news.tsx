@@ -6,7 +6,7 @@ import { open } from '@tauri-apps/plugin-shell';
 import { useAtomAccessor } from "../shared/lib/utils";
 import { m } from "../paraglide/messages";
 
-export const NewsListCard: Component<NewsPayload> = (props) => {
+export const NewsListCard: Component<Pick<NewsPayload, "id" | "imageUrl" | "title">> = (props) => {
   return (
     <div class='flex shrink-0 flex-col bg-neutral-900 text-white rounded-2xl w-full overflow-hidden'>
       <img

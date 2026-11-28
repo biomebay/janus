@@ -52,6 +52,7 @@ bun run dev                      # vite on :1420
 bun tauri dev                    # desktop app with hot reload
 bun run type-check               # paraglide + tsc --noEmit
 bun run build                    # paraglide + vite build
+bun run gen:openapi              # regenerate src/shared/gen/schema.ts from the API
 bun run test:ui                  # Playwright layout smoke (IPC + API mocked)
 cargo check --manifest-path src-tauri/Cargo.toml
 bun tools/build --target macos --dry-run
@@ -63,6 +64,14 @@ change in `messages/`, otherwise `tsc` fails on missing `m.*` keys.
 
 ## Conventions
 
+- **Payload types:** generated from the API OpenAPI schema in
+  `src/shared/gen/schema.ts`; use the typed `api()` client and the
+  `ApiData`/`ApiListItem` helpers from `src/shared/api/types.ts` instead of
+  hand-written response types. Regenerate with `bun run gen:openapi`.
+- **Async side effects:** put `onFulfill`/`onReject` into the action options
+  instead of a separate `.onFulfill.onCall` subscriber. Keep an external
+  subscriber only for cross-model wiring that would create an import cycle
+  (e.g. `$serverStatus` → `$pack` in `app.model.ts`).
 - **Reactivity:** Reatom atoms/actions with explicit names; a component keeps its
   state in a sibling `*.model.ts`, exported as `$name`. Async work uses
   `reatomAsync` with `withStatusesAtom`/`withErrorAtom`; UI reads them through the

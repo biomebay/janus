@@ -50,7 +50,9 @@ export const ROUTES: AppRoute[] = [
   }
 ]
 
-export const injectCtx = (ctx: Ctx, routes: AppRoute[]): RouteDefinition[] => routes.map((route: AppRoute): RouteDefinition => {
+export const injectCtx = (
+  ctx: Ctx, routes: AppRoute[]
+): RouteDefinition[] => routes.map((route: AppRoute): RouteDefinition => {
   const { preload, children, ...rest } = route;
 
   return {

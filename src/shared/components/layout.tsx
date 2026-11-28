@@ -1,10 +1,13 @@
 import { onCleanup, onMount, Show, type ParentComponent } from 'solid-js';
 import { listen } from '@tauri-apps/api/event';
 import { useCtx } from '@reatom/npm-solid-js';
-import { applyProgress, $dwnld, $prefetch, type PrefetchProgressPayload, type ProgressPayload } from './main.model';
+import {
+  applyProgress, $dwnld, $prefetch,
+  type PrefetchProgressPayload, type ProgressPayload
+} from './main.model';
 import { AppHeader } from './header';
 import { $appearance } from './appearance.model';
-import { $appState } from '../app.model';
+import { $appState } from './app.model';
 import { Background } from '../ui/background';
 import { useAtomAccessor } from '../lib/utils';
 import { offline } from '../lib/client';
@@ -17,7 +20,8 @@ export const MainLayout: ParentComponent = (props) => {
     <>
       <Background imgUrl={bgImg().url} />
       <AppHeader />
-      <main class="flex flex-col flex-1 gap-12 py-6 items-center w-full min-h-0 relative px-4 z-2 overflow-hidden">
+      <main class="flex flex-col flex-1 gap-12 py-6
+        items-center w-full min-h-0 relative px-4 z-2 overflow-hidden">
         {props.children}
       </main>
     </>
@@ -73,7 +77,7 @@ export const Wrapper: ParentComponent = (props) => {
     >
       <RootBackground />
       <Show when={offline()}>
-        <div class="fixed top-0 left-0 right-0 z-[100] bg-amber-600 text-black text-sm py-1 px-3 text-center">
+        <div class="fixed top-0 left-0 right-0 z-100 bg-amber-600 text-black text-sm py-1 px-3 text-center">
           {m.common_offline()}
           <button class="underline ml-1" onClick={() => window.location.reload()}>{m.common_retry()}</button>
         </div>

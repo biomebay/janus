@@ -1,20 +1,22 @@
 import { action, atom, type Ctx } from "@reatom/core";
 import { withAssign } from "@reatom/primitives";
-import { $news } from "./components/news.model";
-import { $playTarget, $prefetch, $serverStatus } from "./components/main.model";
-import { $pack } from "./components/pack.model";
+import { $news } from "./news.model";
+import { $game, $playTarget, $prefetch, $serverStatus } from "./main.model";
+import { $pack } from "./pack.model";
 import { getVersion } from '@tauri-apps/api/app';
-import { $appearance, type BackgroundImage } from "./components/appearance.model";
-import { injectCtx, ROUTES } from "../router";
+import { $appearance, type BackgroundImage } from "./appearance.model";
+import { injectCtx, ROUTES } from "../../router";
 import { invoke } from "@tauri-apps/api/core";
-import { $settings } from "./components/settings.model";
-import { m } from "../paraglide/messages";
+import { $settings } from "./settings.model";
+import { m } from "../../paraglide/messages";
 import { toast } from "solid-sonner";
-import { $auth } from "./components/auth.model";
-import { $game } from "./components/main.model";
+import { $auth } from "./auth.model";
 
 // The pack chip follows the selected server, so it is re-checked when the
 // target changes instead of on every status poll.
+//
+// Cross-model subscriber on purpose: main.model cannot import $pack because
+// pack.model imports $playTarget from main.model.
 let lastPackTarget: string | null = null
 
 $serverStatus.fetch.onFulfill.onCall((ctx) => {
@@ -134,7 +136,6 @@ export const $authReady = atom(false, "authReady")
 
 export const $appState = atom(null, "appState").pipe(
   withAssign((_, name) => ({
-    // authReady: $authReady, // unused alias
     version: atom<string>("", `${name}.version`),
     channel: atom<string>("", `${name}.channel`),
     isLoading: atom((ctx) => {

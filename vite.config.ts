@@ -11,8 +11,8 @@ const host = process.env.TAURI_DEV_HOST;
 const CHUNK_MAP: Record<string, string[]> = {
   'framework': ['solid-js', '@solidjs'],
   'reatom': ['@reatom'],
-  'ui-core': ['corvu', 'tailwind-variants', 'clsx', 'tailwind-merge', 'kobalte'],
-  'tauri': ['tauri', '@tauri-apps']
+  'ui-core': ['corvu', 'tailwind-variants', 'cnfast', 'kobalte'],
+  'tauri': ['@tauri-apps']
 };
 
 export default defineConfig(async (): Promise<UserConfig> => ({

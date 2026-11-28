@@ -1,11 +1,15 @@
-import { reatomAsync, withCache, withDataAtom, withStatusesAtom } from "@reatom/async"
+import {
+  reatomAsync,
+  withCache, withDataAtom, withStatusesAtom
+} from "@reatom/async"
 import { atom } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
-import { client } from "../lib/client"
+import { api } from "../lib/client"
+import type { ApiListItem } from "../api/types"
 import { toast } from "solid-sonner"
 import { m } from "../../paraglide/messages"
 
-export type NewsPayload = { id: string, imageUrl: string, title: string }
+export type NewsPayload = ApiListItem<"/news/list", "get", "data">
 
 export const $newsState = atom(null, "newsState").pipe(
   withAssign((_, name) => ({
@@ -15,23 +19,25 @@ export const $newsState = atom(null, "newsState").pipe(
 export const $news = atom(null, "news").pipe(
   withAssign((_, name) => ({
     fetch: reatomAsync(async (ctx) => {
-      const res = await ctx.schedule(() =>
-        client("news/list").json<WrapRes<{ data: NewsPayload[], meta: any }>>()
+      const { data, response } = await ctx.schedule(() =>
+        api().GET("/news/list", { params: { query: { limit: 32 } } })
       )
 
-      if ("error" in res) throw new Error(res.error)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
-      return res.data
-    }, `${name}.fetch`).pipe(
+      return data?.data ?? null
+    }, {
+      name: `${name}.fetch`,
+      onReject: (_ctx, e) => {
+        toast.error(m.toast_news_error({ error: String(e) }))
+      },
+    }).pipe(
       withDataAtom(),
       withCache({ swr: false }),
       withStatusesAtom()
     )
   }))
 )
-$news.fetch.onReject.onCall((_ctx, e) => {
-  toast.error(m.toast_news_error({ error: String(e) }))
-})
 
 export const $newsLatest = atom((ctx) => {
   const data = ctx.spy($news.fetch.dataAtom)?.data

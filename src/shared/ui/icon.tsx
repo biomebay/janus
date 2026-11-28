@@ -1,5 +1,5 @@
 import { JSX, splitProps } from 'solid-js';
-import clsx from 'clsx';
+import { clsx } from 'cnfast';
 import { sprites, type SpritesMeta } from '../sprite.gen';
 
 export interface IconProps extends JSX.SvgSVGAttributes<SVGSVGElement> {

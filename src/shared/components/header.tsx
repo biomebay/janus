@@ -6,6 +6,7 @@ import { Transition } from "solid-transition-group"
 import { $settings, SYSTEM_ACTIONS } from "./settings.model.ts";
 import { Settings } from "./settings.tsx";
 import { useAtomAccessor } from "../lib/utils.ts";
+import { PlayerAvatar } from "../ui/avatar.tsx";
 
 const buttonVariant = tv({
   base: `flex items-center cursor-pointer pointer-events-auto justify-center`,
@@ -24,12 +25,17 @@ const InternalHeaderItem: Component<{ title: string, path: string }> = (props) =
       class={buttonVariant({ variant: Boolean(match()) ? "active" : "default" })}
       onClick={() => navigate(props.path, { scroll: false })}
     >
-      <p class="uppercase leading-5 text-2xl font-semibold select-none">{props.title}</p>
+      <p class="uppercase leading-5 text-2xl font-semibold select-none">
+        {props.title}
+      </p>
     </button>
   )
 }
 
-const extractValidRoutes = (routes: AppRoute[], targets: string[]): AppRoute[] => {
+const extractValidRoutes = (
+  routes: AppRoute[],
+  targets: string[]
+): AppRoute[] => {
   return routes.reduce((acc, route) => {
     const validChildren = route.children ? extractValidRoutes(route.children, targets) : [];
     const isValidOrigin = route.metadata && targets.includes(route.metadata.origin);
@@ -66,7 +72,8 @@ const PagesList = () => {
 const SystemButton: Component<typeof SYSTEM_ACTIONS[number]> = (props) => {
   return (
     <button
-      class="select-none text-white pointer-events-auto h-8 py-1 px-4 text-[16px] font-semibold hover:bg-white/20 cursor-pointer"
+      class="select-none text-white pointer-events-auto h-8
+      py-1 px-4 text-[16px] font-semibold hover:bg-white/20 cursor-pointer"
       onClick={props.event}
     >
       {props.label}
@@ -81,25 +88,25 @@ const UserBadge = () => {
   if (!nickname) return null;
 
   return (
-    <div class="flex min-w-0 items-center gap-2 bg-white/10 rounded-xl pl-1 pr-3 py-1 pointer-events-none">
-      <Show
-        when={avatar}
-        fallback={
-          <div class="flex size-6 shrink-0 items-center justify-center rounded-lg bg-neutral-600 text-xs font-semibold uppercase">
-            {nickname.slice(0, 1)}
-          </div>
-        }
-      >
-        <img src={avatar} alt="" class="size-6 shrink-0 rounded-lg object-cover" />
-      </Show>
-      <p class="min-w-0 truncate text-white text-sm font-semibold select-none leading-5">{nickname}</p>
+    <div class="flex min-w-0 items-center gap-2 bg-white/10
+      rounded-xl pl-1.5 pr-4 py-1 pointer-events-none">
+      <PlayerAvatar
+        src={avatar}
+        nickname={nickname}
+        class="size-6 shrink-0 rounded-lg object-cover"
+        fallbackClass="size-6 text-xs"
+      />
+      <p class="min-w-0 truncate text-white text-sm font-semibold select-none leading-5">
+        {nickname}
+      </p>
     </div>
   );
 }
 
 const SystemEnd = () => {
   return (
-    <div class="flex shrink-0 bg-white/10 rounded-xl overflow-hidden items-center justify-between *:last:bg-red-700 *:last:hover:bg-red-800">
+    <div class="flex shrink-0 bg-white/10 rounded-xl overflow-hidden
+      items-center justify-between *:last:bg-red-700 *:last:hover:bg-red-800">
       <For each={SYSTEM_ACTIONS}>
         {(action) => <SystemButton label={action.label} event={action.event} />}
       </For>
@@ -107,21 +114,37 @@ const SystemEnd = () => {
   )
 }
 
-export const AppHeader = () => {
+export const AppHeader = (props: { minimal?: boolean }) => {
+  const isSettingsOpen = useAtomAccessor($settings.isOpen);
+
   return (
-    <header class="relative flex items-end justify-between w-full px-4 sticky min-h-14 z-51">
+    <header
+      class={`relative flex items-end justify-between w-full px-4 min-h-14 z-70 ${
+        isSettingsOpen() ? "bg-neutral-950 border-b border-white/10" : ""
+      }`}
+    >
       <div data-tauri-drag-region class="absolute inset-0 z-0" />
       <div class="relative z-10 flex w-full justify-between items-end h-full pointer-events-none">
         <div class="flex h-full z-10 min-w-0 select-none w-1/3 items-end gap-2">
-          <img src="/favicon-96x96.png" width={40} height={40} alt="" class="min-w-10 w-10 max-h-10 min-h-10" />
+          <img
+            src="/favicon-96x96.png"
+            width={40}
+            height={40}
+            alt=""
+            class="min-w-10 w-10 max-h-10 min-h-10"
+          />
           <p class="font-[PIXY] leading-6 text-white self-end text-3xl">
             Fasberry
           </p>
         </div>
-        <PagesList />
-        <div class='flex min-w-0 items-end justify-end h-full z-60 w-1/3 gap-2'>
-          <UserBadge />
-          <Settings />
+        <Show when={!props.minimal}>
+          <PagesList />
+        </Show>
+        <div class='flex min-w-0 items-end justify-end h-full z-80 w-1/3 gap-2'>
+          <Show when={!props.minimal}>
+            <UserBadge />
+            <Settings />
+          </Show>
           <SystemEnd />
         </div>
       </div>

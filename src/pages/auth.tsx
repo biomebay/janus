@@ -208,7 +208,7 @@ export const Auth = () => {
     <div data-tauri-drag-region class="relative flex h-full w-full flex-col">
       <Background imgUrl={BASE_BACKGROUND_IMG} />
       {/* No MainLayout on this route, so the window controls live here. */}
-      <AppHeader />
+      <AppHeader minimal />
       <div class="relative z-2 flex min-h-0 flex-1 items-center justify-center px-4 py-6">
         <div class="flex w-[50%] flex-col items-center gap-8 rounded-xl bg-neutral-900 px-4 py-10">
           <Switch fallback={<div>{m.auth_variant_missing()}</div>}>

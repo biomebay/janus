@@ -7,7 +7,7 @@ import { reatomContext, useAtom } from '@reatom/npm-solid-js'
 import { Router } from "@solidjs/router";
 import { Wrapper } from './shared/components/layout';
 import { Component, ParentComponent } from 'solid-js';
-import { $appState, $globalState, $app } from './shared/app.model';
+import { $appState, $globalState, $app } from './shared/components/app.model';
 import { LoaderSpin } from './shared/ui/loader';
 import { Toaster } from './shared/ui/sonner';
 import { invoke } from '@tauri-apps/api/core';

@@ -4,7 +4,8 @@ import { withAssign } from "@reatom/primitives"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { m } from "../../paraglide/messages"
-import { client } from "../lib/client"
+import { api } from "../lib/client"
+import type { ApiData } from "../api/types"
 import { toast } from "solid-sonner"
 import { $settings } from "./settings.model"
 
@@ -24,35 +25,9 @@ export type ProgressPayload = {
   bytesPerSecond?: number,
 }
 
-export type ServerRuntime = {
-  minecraft: string,
-  loader: string,
-  loaderVersion: string | null,
-  javaMajor: number,
-}
-
-export type StatusPayload = {
-  fullname: string,
-  status: string,
-  online: number,
-  max: number,
-  thumbnail: string,
-  players: string[],
-  available: boolean,
-  description?: string,
-  // Per-server client runtime from the catalog (MN-173); optional so a cached
-  // status snapshot from an older API still parses.
-  runtime?: ServerRuntime,
-  content?: { pack: string | null },
-  default?: boolean,
-  clientMod?: "required" | "optional",
-}
-type Status = {
-  proxy: StatusPayload,
-  servers: {
-    [key: string]: StatusPayload
-  }
-}
+/** Status payload comes from the generated OpenAPI schema, not hand-written. */
+export type Status = ApiData<"/server/status", "get">
+export type StatusPayload = Status["servers"][string]
 
 let playPoll: ReturnType<typeof setInterval> | null = null
 
@@ -280,17 +255,18 @@ export const $prefetch = atom(null, "prefetch").pipe(
       // Bundle labels ("Установить"/"Играть") must reflect the fresh install.
       $content.check(ctx)
       return state
-    }, `${name}.start`).pipe(
+    }, {
+      name: `${name}.start`,
+      onReject: (_ctx, error) => {
+        if (!isCancelled(error)) {
+          toast.error(m.toast_prefetch_failed({ error: String(error) }))
+        }
+      },
+    }).pipe(
       withStatusesAtom(),
     ),
   }))
 )
-
-$prefetch.start.onReject.onCall((_ctx, error) => {
-  if (!isCancelled(error)) {
-    toast.error(m.toast_prefetch_failed({ error: String(error) }))
-  }
-})
 
 export const startPlay = reatomAsync(async (ctx) => {
   const nickname = localStorage.getItem("nickname") ?? "Player"
@@ -307,9 +283,36 @@ export const startPlay = reatomAsync(async (ctx) => {
   onFulfill: (ctx) => {
     backendActiveAtom(ctx, false)
     $game.refresh(ctx)
+    $content.check(ctx)
+
+    // A successful launch proves the install is healthy; clear a stale
+    // prefetch error badge for this server.
+    const server = ctx.get($playTarget)
+    if (server) {
+      $prefetch.apply(ctx, { server, minecraft: null, running: false, ready: true, error: null })
+    }
+
+    batch(ctx, () => {
+      $dwnld.cancelling(ctx, false)
+      $dwnld.msg(ctx, m.toast_download_started())
+      $dwnld.percent(ctx, 100)
+      $dwnld.received(ctx, null)
+    })
   },
-  onReject: (ctx) => {
+  onReject: (ctx, e) => {
     backendActiveAtom(ctx, false)
+
+    batch(ctx, () => {
+      $dwnld.cancelling(ctx, false)
+      $dwnld.msg(ctx, m.toast_download_cancelled())
+      $dwnld.percent(ctx, 0)
+      $dwnld.received(ctx, null)
+      $dwnld.total(ctx, null)
+      $dwnld.bytesPerSecond(ctx, null)
+    })
+
+    // A cancel is not a failure: no error toast and no "see the log" hint.
+    if (!isCancelled(e)) toast.error(String(e))
   },
 }).pipe(
   withStatusesAtom(),
@@ -376,38 +379,6 @@ export const cancelPlay = reatomAsync(async (ctx) => {
   withStatusesAtom(),
 )
 
-startPlay.onFulfill.onCall((ctx) => {
-  $game.refresh(ctx)
-  $content.check(ctx)
-
-  // A successful launch proves the install is healthy; clear a stale prefetch
-  // error badge for this server.
-  const server = ctx.get($playTarget)
-  if (server) {
-    $prefetch.apply(ctx, { server, minecraft: null, running: false, ready: true, error: null })
-  }
-  batch(ctx, () => {
-    $dwnld.cancelling(ctx, false)
-    $dwnld.msg(ctx, m.toast_download_started())
-    $dwnld.percent(ctx, 100)
-    $dwnld.received(ctx, null)
-  })
-})
-
-startPlay.onReject.onCall((ctx, e) => {
-  batch(ctx, () => {
-    $dwnld.cancelling(ctx, false)
-    $dwnld.msg(ctx, m.toast_download_cancelled())
-    $dwnld.percent(ctx, 0)
-    $dwnld.received(ctx, null)
-    $dwnld.total(ctx, null)
-    $dwnld.bytesPerSecond(ctx, null)
-  })
-
-  // A cancel is not a failure: no error toast and no "see the log" hint.
-  if (!isCancelled(e)) toast.error(String(e))
-})
-
 export type DiskUsage = {
   total: number,
   runtimes: number,
@@ -456,18 +427,52 @@ function formatMegabytes(bytes: number): string {
 export const $serverStatus = atom(null, "serverStatus").pipe(
   withAssign((_, name) => ({
     fetch: reatomAsync(async (ctx) => {
-      const res = await ctx.schedule(() =>
-        client("server/status", { searchParams: { q: "all" } }).json<WrapRes<Status>>()
+      const { data, error } = await ctx.schedule(() =>
+        api().GET("/server/status", { params: { query: { q: "all" } } })
       )
 
-      if ("error" in res) throw new Error(res.error)
+      if (error) throw new Error(error.error)
+
+      const status = data?.data
 
       // A momentary empty snapshot (panel hiccup) must not wipe the known list.
-      if (!res.data?.servers || Object.keys(res.data.servers).length === 0)
+      if (!status?.servers || Object.keys(status.servers).length === 0)
         throw new Error(m.toast_servers_unavailable())
 
-      return res.data
-    }, `${name}.fetch`).pipe(
+      return status
+    }, {
+      name: `${name}.fetch`,
+      // A failed status request used to be silent: the list stayed empty with
+      // no explanation and "play" was still enabled.
+      onReject: (_ctx, error) => {
+        toast.error(String(error))
+      },
+      onFulfill: (ctx, res) => {
+        const current = ctx.get($serverStatus.selected)
+
+        // Keep the player's choice; only fall back when it is gone or offline.
+        if (!current || !res.servers[current]?.available) {
+          // Restore the last explicit choice across restarts, then the network
+          // default, then any online server.
+          const remembered = localStorage.getItem(REMEMBERED_SERVER_KEY)
+          const next =
+            (remembered && res.servers[remembered]?.available ? remembered : null) ??
+            defaultServerOf(res.servers) ??
+            Object.entries(res.servers).find(([, server]) => server.available)?.[0] ??
+            null
+
+          $serverStatus.selected(ctx, next)
+
+          // The catalog default is warmed right after login; only a remembered
+          // non-default choice needs its own background install here.
+          if (next && next !== current && next !== defaultServerOf(res.servers)) {
+            schedulePrefetch(ctx, next)
+          }
+        }
+
+        $content.check(ctx)
+      },
+    }).pipe(
       withDataAtom(),
       withStatusesAtom()
     ),
@@ -491,12 +496,6 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
     )
   }))
 )
-// A failed status request used to be silent: the list stayed empty with no
-// explanation and "play" was still enabled.
-$serverStatus.fetch.onReject.onCall((_ctx, error) => {
-  toast.error(String(error))
-})
-
 export const $selectedServer = atom((ctx) => {
   const target = ctx.spy($serverStatus.selected);
   const data = ctx.spy($serverStatus.fetch.dataAtom);
@@ -593,31 +592,3 @@ export const $playTarget = atom((ctx) => {
   const first = Object.entries(data.servers).find(([, server]) => server.available)
   return first?.[0] ?? null
 }, "playTarget")
-
-$serverStatus.fetch.onFulfill.onCall((ctx, res) => {
-  const current = ctx.get($serverStatus.selected)
-
-  // Keep the player's choice; only fall back when it is gone or offline.
-  if (current && res.servers[current]?.available) return
-
-  // Restore the last explicit choice across restarts, then the network default,
-  // then any online server.
-  const remembered = localStorage.getItem(REMEMBERED_SERVER_KEY)
-  const next =
-    (remembered && res.servers[remembered]?.available ? remembered : null) ??
-    defaultServerOf(res.servers) ??
-    Object.entries(res.servers).find(([, server]) => server.available)?.[0] ??
-    null
-
-  $serverStatus.selected(ctx, next)
-
-  // The catalog default is warmed right after login; only a remembered
-  // non-default choice needs its own background install here.
-  if (next && next !== current && next !== defaultServerOf(res.servers)) {
-    schedulePrefetch(ctx, next)
-  }
-})
-
-$serverStatus.fetch.onFulfill.onCall((ctx) => {
-  $content.check(ctx)
-})

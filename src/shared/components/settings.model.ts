@@ -1,8 +1,7 @@
 import { reatomAsync, withCache, withDataAtom, withErrorAtom, withStatusesAtom } from "@reatom/async"
-import { action, atom, Ctx } from "@reatom/core"
-import { withReset } from "@reatom/lens"
+import { atom } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
-import { client } from "../lib/client"
+import { api } from "../lib/client"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { invoke } from "@tauri-apps/api/core"
 import { toast } from "solid-sonner"
@@ -10,39 +9,20 @@ import { $appearance } from "./appearance.model"
 import { clearSession } from "./auth.model"
 import { m } from "../../paraglide/messages"
 
-export const SYSTEM_EVENTS = [
-  { label: m.settings_logout(), event: (ctx: Ctx) => $settings.logout(ctx) },
-]
-
-type LibraryBackgrounds = {
-  list: Array<{
-    url: string, title: string, created_at: string, id: number
-  }>
-}
-
 export const $settings = atom(null, "settings").pipe(
   withAssign((_, name) => ({
     isOpen: atom(false, `${name}.isOpen`),
-    /** `root` is the category list; every other value is a nested page. */
-    page: atom<"root" | "password">("root", `${name}.page`).pipe(withReset()),
     debug: atom(localStorage.getItem("debug-mode") === "1", `${name}.debug`),
     logout: reatomAsync(async (ctx) => {
       await invoke("auth_logout").catch(() => undefined)
 
-      localStorage.removeItem("isAuthed")
-      localStorage.removeItem("nickname")
-
-      // Drop in-memory auth state so nothing from the previous session leaks
-      // into the auth screen, then reload into the auth route.
+      // Clear the stored session, then reload into the auth route.
       clearSession()
       window.history.replaceState({}, "", "/auth")
       window.location.reload()
 
       $settings.isOpen(ctx, false)
     }).pipe(withStatusesAtom()),
-    changePassword: reatomAsync(async (ctx, pd: { currentPass: string, newPass: string }) => {
-      await ctx.schedule(() => invoke("auth_change_password", pd))
-    }, `${name}.changePassword`).pipe(withStatusesAtom(), withErrorAtom()),
     gameDir: atom("", `${name}.gameDir`),
     javaPath: atom("", `${name}.javaPath`),
     javaFetch: reatomAsync(async (ctx) => {
@@ -58,7 +38,12 @@ export const $settings = atom(null, "settings").pipe(
       $settings.javaPath(ctx, resolved)
       toast.success(m.toast_java_saved({ path: resolved }))
       return resolved
-    }, `${name}.javaSet`).pipe(withStatusesAtom(), withErrorAtom()),
+    }, {
+      name: `${name}.javaSet`,
+      onReject: (_ctx, e) => {
+        toast.error(m.toast_java_error({ error: String(e) }))
+      },
+    }).pipe(withStatusesAtom(), withErrorAtom()),
     gameDirFetch: reatomAsync(async (ctx) => {
       const path = await ctx.schedule(() => invoke<string>("settings_game_dir"))
       $settings.gameDir(ctx, path)
@@ -72,10 +57,20 @@ export const $settings = atom(null, "settings").pipe(
       $settings.gameDir(ctx, resolved)
       toast.success(m.toast_game_dir_saved({ path: resolved }))
       return resolved
-    }, `${name}.gameDirSet`).pipe(withStatusesAtom(), withErrorAtom()),
+    }, {
+      name: `${name}.gameDirSet`,
+      onReject: (_ctx, e) => {
+        toast.error(m.toast_game_dir_error({ error: String(e) }))
+      },
+    }).pipe(withStatusesAtom(), withErrorAtom()),
     gameDirOpen: reatomAsync(async (ctx) => {
       await ctx.schedule(() => invoke("settings_game_dir_open"))
-    }, `${name}.gameDirOpen`).pipe(withStatusesAtom(), withErrorAtom()),
+    }, {
+      name: `${name}.gameDirOpen`,
+      onReject: (_ctx, e) => {
+        toast.error(m.toast_folder_open_error({ error: String(e) }))
+      },
+    }).pipe(withStatusesAtom(), withErrorAtom()),
     ram: atom((() => {
       const stored = Number.parseInt(localStorage.getItem("settings-ram") ?? "", 10)
       return Number.isNaN(stored) ? 4096 : stored
@@ -83,9 +78,9 @@ export const $settings = atom(null, "settings").pipe(
     background: atom(null, `${name}.background`).pipe(
       withAssign((_, name) => ({
         fetch: reatomAsync(async (ctx) => {
-          const res = await ctx.schedule(() => client("app/library").json<WrapRes<LibraryBackgrounds>>())
-          if ("error" in res) throw new Error(res.error)
-          return res.data
+          const { data, response } = await ctx.schedule(() => api().GET("/app/library"))
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          return data?.data ?? { list: [] }
         }).pipe(
           withDataAtom([], (_, data) => data.list),
           withCache({ swr: false })
@@ -99,18 +94,19 @@ export const $settings = atom(null, "settings").pipe(
           $appearance.bgImg(ctx, { id: target.id, url: target.url })
 
           $settings.isOpen(ctx, false)
-        }, `${name}.select`).pipe(
+        }, {
+          name: `${name}.select`,
+          onReject: (ctx, e) => {
+            toast.error(String(e))
+            $settings.isOpen(ctx, false)
+          },
+        }).pipe(
           withStatusesAtom(),
           withErrorAtom()
         )
       }))
     )
   }))
-)
-
-export const openSettingsPage = action(
-  (ctx, page: "root" | "password") => $settings.page(ctx, page),
-  "openSettingsPage",
 )
 
 $settings.debug.onChange((_ctx, value) => {
@@ -121,31 +117,7 @@ $settings.ram.onChange((_ctx, value) => {
   localStorage.setItem("settings-ram", String(value))
 })
 
-$settings.background.select.onReject.onCall((ctx, e) => {
-  toast.error(String(e))
-  $settings.isOpen(ctx, false)
-})
-
-$settings.javaSet.onReject.onCall((_ctx, e) => {
-  toast.error(m.toast_java_error({ error: String(e) }))
-})
-
-$settings.gameDirSet.onReject.onCall((_ctx, e) => {
-  toast.error(m.toast_game_dir_error({ error: String(e) }))
-})
-
-$settings.gameDirOpen.onReject.onCall((_ctx, e) => {
-  toast.error(m.toast_folder_open_error({ error: String(e) }))
-})
-
-$settings.page.onChange((ctx, value) => {
-  // Leaving a nested page must drop a half-filled password form.
-  if (value === "root") $settings.changePassword.errorAtom.reset(ctx)
-})
-
 $settings.isOpen.onChange((ctx, res) => {
-  if (!res) $settings.page.reset(ctx)
-
   if (res) {
     $settings.background.fetch(ctx)
     $settings.gameDirFetch(ctx)

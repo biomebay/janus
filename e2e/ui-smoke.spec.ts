@@ -148,6 +148,10 @@ test('the auth screen keeps the window controls on top', async ({ page }) => {
 
   await expect(page.getByPlaceholder('Никнейм')).toBeVisible()
 
+  // Nothing behind the auth gate: no main/news tabs and no settings drawer.
+  await expect(page.getByText('Настройки', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Новости', { exact: true })).toHaveCount(0)
+
   const header = await rect(page, 'header')
   const form = await rect(page, 'form')
 

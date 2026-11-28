@@ -342,40 +342,6 @@ pub async fn request_game_session() -> Result<GameSession, String> {
   })
 }
 
-/// Changes the password of the signed-in account. Returns the API error code
-/// (`PASSWORD_OR_LOGIN_INCORRECT`, `PASSWORD_IS_UNSAFE`) so the UI can localize it.
-#[tauri::command]
-pub async fn auth_change_password(current_pass: String, new_pass: String) -> Result<(), String> {
-  let Some(token) = load_token() else {
-    return Err("UNAUTHORIZED".to_string());
-  };
-
-  let response = http()?
-    .patch(format!("{}/auth/client/password", api_base()))
-    .bearer_auth(&token)
-    .json(&serde_json::json!({ "currentPass": current_pass, "newPass": new_pass }))
-    .send()
-    .await
-    .map_err(|e| format!("{}: {e}", crate::tr!("Сеть недоступна", "Network unavailable")))?;
-
-  match response.status().as_u16() {
-    200 => Ok(()),
-    401 => {
-      let _ = delete_token();
-      Err("UNAUTHORIZED".to_string())
-    }
-    400 | 404 => {
-      let body = response.text().await.unwrap_or_default();
-      let code = serde_json::from_str::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("error").and_then(|error| error.as_str()).map(str::to_string));
-
-      Err(code.unwrap_or_else(|| "PASSWORD_CHANGE_FAILED".to_string()))
-    }
-    status => Err(format!("PASSWORD_CHANGE_FAILED: {status}")),
-  }
-}
-
 #[tauri::command]
 pub async fn auth_logout() -> Result<(), String> {  if let Some(token) = load_token() {
     let _ = http()?
