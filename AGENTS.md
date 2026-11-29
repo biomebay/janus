@@ -98,7 +98,7 @@ change in `messages/`, otherwise `tsc` fails on missing `m.*` keys.
    (`runtimes/<minecraft>-<loader>-<loaderVersion>-java<major>/`; assets and
    libraries stay shared), installs it, then requests a join ticket
    (`POST /launcher/session/ticket`) and a game session.
-3. The game gets `-Dfasberry.version` / `-Dfasberry.build`, the real
+3. The game gets `-Dlauncher.version` / `-Dlauncher.build`, the real
    `--uuid`/`--accessToken`, `authlib-injector` and a hosts file that pins the API
    host (`jdk.net.hosts.file` replaces the system hosts file entirely, so every
    needed host has to be listed).

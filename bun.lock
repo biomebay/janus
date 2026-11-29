@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "fasberry-launcher",
+      "name": "biomebay-launcher",
       "dependencies": {
         "@corvu/drawer": "0.2.4",
         "@kobalte/core": "0.13.11",
