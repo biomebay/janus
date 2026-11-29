@@ -1,6 +1,6 @@
 # ![Project Banner](/.github/assets/cover-image.png)
 
-[![Issues](https://img.shields.io/github/issues-raw/biomebay/janus?color=c78aff&label=issues&style=for-the-badge)](https://github.com/biomebay/janus/issues)
+[![Issues](https://img.shields.io/github/issues/biomebay/janus?color=c78aff&label=issues&style=for-the-badge)](https://github.com/biomebay/janus/issues)
 ![Pull Requests](https://img.shields.io/github/issues-pr-raw/biomebay/janus?color=c78aff&label=PRs&style=for-the-badge)
 ![Contributors](https://img.shields.io/github/contributors/biomebay/janus?color=c78aff&label=contributors&style=for-the-badge)
 ![Code size](https://img.shields.io/github/languages/code-size/biomebay/janus?color=c78aff&label=code&style=for-the-badge)
