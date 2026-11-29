@@ -97,22 +97,16 @@ console.log(
     (dryRun ? " (dry run)" : ""),
 );
 
-// Vite reads `.env`, while the repo keeps the public config in `.env.public`.
+// Vite inlines these at build time; the public endpoint defaults live in
+// vite.config.ts and only change here when --api overrides them.
 // A publish-only run uploads what an earlier step built and touches nothing.
 if (!dryRun && !publishOnly) {
-  try {
-    const publicEnv = (await Bun.file(".env.public").text()).trimEnd();
-    // Vite inlines these at build time, so the launcher knows its own version.
-    const apiUrl = values.api ? `VITE_API_URL=${values.api}` : null;
-    const publicLines = publicEnv
-      .split("\n")
-      .filter((line) => !(apiUrl && line.startsWith("VITE_API_URL=")));
-    const buildEnv = [...publicLines, ...(apiUrl ? [apiUrl] : [])].join("\n") +
-      `\nVITE_BUILD_VERSION=${version}\nVITE_BUILD_CHANNEL=${channel}\n`;
-    await Bun.write(".env", buildEnv);
-  } catch {
-    console.log("[env] .env.public not found, using existing .env");
-  }
+  const buildEnv = [
+    `VITE_BUILD_VERSION=${version}`,
+    `VITE_BUILD_CHANNEL=${channel}`,
+    ...(values.api ? [`VITE_API_URL=${values.api}`] : []),
+  ].join("\n");
+  await Bun.write(".env", buildEnv + "\n");
 
   const install = await Bun.$`bun install --frozen-lockfile`.nothrow();
   if (install.exitCode !== 0) {

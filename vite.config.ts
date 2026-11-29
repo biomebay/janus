@@ -8,6 +8,19 @@ import { paraglideVitePlugin } from "@inlang/paraglide-js"
 
 const host = process.env.TAURI_DEV_HOST;
 
+// Public endpoints of the reference deployment; override per build with the
+// matching VITE_* variable (or a local, gitignored .env). Keeping them here
+// means a fresh checkout and CI both build without a committed env file.
+const PUBLIC_DEFAULTS = {
+  VITE_API_URL: "https://api.fasberry.fun",
+  VITE_VOLUME_URL: "https://volume.fasberry.fun",
+  VITE_APP_URL: "https://app.fasberry.fun",
+} as const;
+
+for (const [key, value] of Object.entries(PUBLIC_DEFAULTS)) {
+  process.env[key] ??= value;
+}
+
 const CHUNK_MAP: Record<string, string[]> = {
   'framework': ['solid-js', '@solidjs'],
   'reatom': ['@reatom'],

@@ -21,8 +21,9 @@ Launcher work is tracked in Plane (project Biomebay) - read
 - **Every user-facing string exists in `ru` and `en`.** The frontend uses
   paraglide (`messages/*.json`), Rust uses `crate::tr!("ru", "en")`. No hardcoded
   text in components or commands.
-- **Secrets stay out of the repo.** `.env.public` holds public URLs and is
-  committed; `.env` is gitignored. The app talks to `api.fasberry.fun` only.
+- **Secrets stay out of the repo.** Public endpoint defaults live in
+  `vite.config.ts`; `.env` is gitignored. The app talks to `api.fasberry.fun`
+  only.
 
 ## Layout
 

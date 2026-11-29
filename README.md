@@ -70,7 +70,7 @@ bun run build                    # production bundle
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-Public config lives in `.env.public`; `.env` is local and gitignored.
+Public endpoints are defaults in `vite.config.ts`; `.env` is local and gitignored.
 
 ## Build and release
 

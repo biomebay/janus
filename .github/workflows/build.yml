@@ -45,7 +45,6 @@ jobs:
       # a fresh checkout has no sprite, so generate it before type-checking.
       - name: Generate the icon sprite
         run: |
-          cp -f .env.public .env
           bun run build
       - name: Type-check the app
         run: bun run type-check
@@ -82,7 +81,6 @@ jobs:
           key: macos-arm64
 
       - run: bun install --frozen-lockfile
-      - run: cp -f .env.public .env
       - name: Verify the release tree
         shell: bash
         run: |
@@ -142,7 +140,6 @@ jobs:
           key: windows-x86_64
 
       - run: bun install --frozen-lockfile
-      - run: cp .env.public .env
         shell: bash
       - name: Verify the release tree
         shell: bash
