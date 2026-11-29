@@ -7,7 +7,7 @@ import { mergeLatest, type LatestJson } from "./build/publish/s3";
 /**
  * Channel operations on the releases bucket.
  *
- * `publish` stores a snapshot per version (`fasberry/<channel>/<version>/latest.json`),
+ * `publish` stores a snapshot per version (`launcher/<channel>/<version>/latest.json`),
  * so promoting and rolling back never needs a rebuild:
  *
  *   bun tools/release promote  --from dev --to prod --version 0.3.0
@@ -28,7 +28,7 @@ const client = new S3Client({
 });
 
 const snapshotKey = (channel: Channel, version: string) =>
-  `fasberry/${channel}/${version}/latest.json`;
+  `launcher/${channel}/${version}/latest.json`;
 
 /** `/releases/<channel>/<version>/<platform>/<file>` -> bucket key. */
 function keyFromUrl(url: string): string | null {
@@ -37,7 +37,7 @@ function keyFromUrl(url: string): string | null {
 
   if (!path.startsWith(marker)) return null;
 
-  return `fasberry/${path.slice(marker.length)}`;
+  return `launcher/${path.slice(marker.length)}`;
 }
 
 async function readSnapshot(channel: Channel, version: string): Promise<LatestJson> {
@@ -54,10 +54,10 @@ async function readSnapshot(channel: Channel, version: string): Promise<LatestJs
 async function writeLatest(channel: Channel, snapshot: LatestJson): Promise<void> {
   const body = `${JSON.stringify(snapshot, null, 2)}\n`;
 
-  await client.write(`fasberry/${channel}/${snapshot.version}/latest.json`, body, {
+  await client.write(`launcher/${channel}/${snapshot.version}/latest.json`, body, {
     type: "application/json",
   });
-  await client.write(`fasberry/${channel}/latest.json`, body, { type: "application/json" });
+  await client.write(`launcher/${channel}/latest.json`, body, { type: "application/json" });
 }
 
 async function promote(from: Channel, to: Channel, version: string): Promise<void> {
@@ -69,7 +69,7 @@ async function promote(from: Channel, to: Channel, version: string): Promise<voi
 
     if (!sourceKey) throw new Error(`unexpected artifact url: ${entry.url}`);
 
-    const targetKey = sourceKey.replace(`/fasberry/${from}/`, `/fasberry/${to}/`);
+    const targetKey = sourceKey.replace(`/launcher/${from}/`, `/launcher/${to}/`);
     const bytes = await client.file(sourceKey).arrayBuffer();
 
     await client.write(targetKey, bytes, { type: "application/octet-stream" });
@@ -109,7 +109,7 @@ async function rollback(channel: Channel, version: string): Promise<void> {
  * never leave one platform out of `latest.json`.
  */
 async function assemble(channel: Channel, version: string): Promise<void> {
-  const latest = await mergeLatest(client, `fasberry/${channel}/latest.json`, channel, version, {
+  const latest = await mergeLatest(client, `launcher/${channel}/latest.json`, channel, version, {
     requireSignature: process.env.REQUIRE_SIGNATURE === "true",
   });
 
@@ -119,7 +119,7 @@ async function assemble(channel: Channel, version: string): Promise<void> {
 }
 
 async function list(channel: Channel): Promise<void> {
-  const prefix = `fasberry/${channel}/`;
+  const prefix = `launcher/${channel}/`;
 
   const result = await client.list({ prefix });
   const versions = (result?.contents ?? [])
@@ -137,7 +137,7 @@ async function list(channel: Channel): Promise<void> {
   }
 
   const current = await client
-    .file(`fasberry/${channel}/latest.json`)
+    .file(`launcher/${channel}/latest.json`)
     .json()
     .catch(() => null) as LatestJson | null;
 

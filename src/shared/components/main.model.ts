@@ -10,7 +10,7 @@ import { toast } from "solid-sonner"
 import { $settings } from "./settings.model"
 
 /** Rust returns this marker when the player stopped the launch themselves. */
-export const CANCEL_MARKER = "__fasberry_cancelled__"
+export const CANCEL_MARKER = "__janus_cancelled__"
 
 /** Last explicitly selected server, restored on the next launcher start. */
 const REMEMBERED_SERVER_KEY = "server"

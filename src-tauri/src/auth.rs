@@ -111,7 +111,7 @@ struct ValidatePayload {
 
 fn http() -> Result<reqwest::Client, String> {
   reqwest::Client::builder()
-    .user_agent("biomebay-janus/0.1.0")
+    .user_agent("janus/0.1.0")
     .timeout(std::time::Duration::from_secs(15))
     .build()
     .map_err(|e| e.to_string())

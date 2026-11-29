@@ -127,7 +127,7 @@ pub fn http_client() -> Result<&'static reqwest::Client, String> {
   CLIENT
     .get_or_init(|| {
       reqwest::Client::builder()
-        .user_agent("biomebay-janus/0.1.0")
+        .user_agent("janus/0.1.0")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(180))
         .tcp_keepalive(Duration::from_secs(30))

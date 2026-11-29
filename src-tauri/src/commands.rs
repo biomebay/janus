@@ -1318,9 +1318,9 @@ fn launch_game(
     .arg(format!("-Djava.library.path={}", paths.natives.display()))
     .arg("-Djava.net.preferIPv4Stack=true")
     // Read by the client mod: it prints "Biomebay v<version> · <date>" on the HUD.
-    .arg(format!("-Dbiomebay.version={}", app.package_info().version))
+    .arg(format!("-Dlauncher.version={}", app.package_info().version))
     .arg(format!(
-      "-Dbiomebay.build={}",
+      "-Dlauncher.build={}",
       option_env!("BUILD_DATE").unwrap_or("")
     ))
     // Rewrites the session server (join/hasJoined) to our API.
@@ -2188,7 +2188,7 @@ fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest: &ContentMa
       && !file.path.starts_with(&server_prefix)
       && matches!(file.bundle.as_deref(), None | Some("") | Some("base"))
       && crate::common::safe_content_path(&file.path)
-      && file.path.rsplit('/').next().is_some_and(|name| name.starts_with("fasberry-client"))
+      && file.path.rsplit('/').next().is_some_and(|name| name.starts_with("biomebay-client"))
   };
 
   let matches_runtime = |file: &ContentFile| {
@@ -2566,7 +2566,7 @@ mod tests {
   #[test]
   fn content_files_are_filtered_by_client_version() {
     let legacy = content_file("mods/sodium-1.20.4.jar", None, &[]);
-    let shared = content_file("mods/fasberry-client-1.4.0.jar", Some("base"), &["1.20.1", "1.20.4"]);
+    let shared = content_file("mods/biomebay-client-1.4.0.jar", Some("base"), &["1.20.1", "1.20.4"]);
     let old = content_file("content/mods/1.20.1/sodium.jar", Some("base"), &["1.20.1"]);
     let server = content_file("content/mods/1.20.1/bisquite/hud.jar", Some("server:bisquite"), &["1.20.1"]);
 
@@ -2584,7 +2584,7 @@ mod tests {
     let manifest = ContentManifest {
       files: vec![
         content_file("mods/sodium-1.20.4.jar", None, &[]),
-        content_file("mods/fasberry-client-1.4.0.jar", Some("base"), &["1.20.1", "1.20.4"]),
+        content_file("mods/biomebay-client-1.4.0.jar", Some("base"), &["1.20.1", "1.20.4"]),
         content_file("content/mods/1.20.1/fabric-api.jar", Some("base"), &["1.20.1"]),
         content_file("content/mods/1.20.1/bisquite/hud.jar", Some("server:bisquite"), &["1.20.1"]),
         content_file("content/mods/1.20.1/lobby/hud.jar", Some("server:lobby"), &["1.20.1"]),
@@ -2612,7 +2612,7 @@ mod tests {
     let game_dir = std::env::temp_dir().join(format!("janus-client-mod-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&game_dir);
     std::fs::create_dir_all(game_dir.join("mods")).unwrap();
-    std::fs::write(game_dir.join("mods/fasberry-client-1.20.4.jar"), b"jar").unwrap();
+    std::fs::write(game_dir.join("mods/biomebay-client-1.20.4.jar"), b"jar").unwrap();
 
     let target = |minecraft: &str| PlayTarget {
       server: "lobby".to_string(),
@@ -2628,7 +2628,7 @@ mod tests {
 
     let manifest = ContentManifest {
       files: vec![ContentFile {
-        path: "mods/fasberry-client-1.20.4.jar".to_string(),
+        path: "mods/biomebay-client-1.20.4.jar".to_string(),
         hash: String::new(),
         url: String::new(),
         bundle: Some("base".to_string()),

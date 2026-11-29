@@ -51,7 +51,7 @@ export async function mergeLatest(
 
   for (const platform of KNOWN_PLATFORMS) {
     const manifest = await client
-      .file(`fasberry/${channel}/${version}/${platform}/latest.json`)
+      .file(`launcher/${channel}/${version}/${platform}/latest.json`)
       .json()
       .catch(() => null) as LatestJson | null;
 
@@ -112,7 +112,7 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
     bucket: bucketName,
   });
 
-  const prefix = `fasberry/${options.channel}/${options.version}`;
+  const prefix = `launcher/${options.channel}/${options.version}`;
   const uploaded: { key: string; url: string; sha256: string; size: number; artifact: Artifact }[] = [];
 
   for (const artifact of artifacts) {
@@ -128,7 +128,7 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
     }
 
     // The API exposes `/releases/<channel>/<version>/<platform>/<file>`; the
-    // bucket prefix `fasberry/` stays internal.
+    // bucket prefix `launcher/` stays internal.
     const publicUrl = `${publicBase}/${options.channel}/${options.version}/${artifact.platform}/${artifact.fileName}`;
 
     uploaded.push({ key, url: publicUrl, sha256, size: body.byteLength, artifact });
@@ -140,7 +140,7 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
   await client.write(notesKey, `${options.notes ?? ""}\n`, { type: "text/markdown" });
   console.log(`[publish] notes -> ${notesKey}`);
 
-  const latestKey = `fasberry/${options.channel}/latest.json`;
+  const latestKey = `launcher/${options.channel}/latest.json`;
   // One artifact per platform: a signed updater artifact beats an installer the
   // updater cannot verify (Windows setup with `.sig` over msi, macOS
   // `.app.tar.gz` over dmg).

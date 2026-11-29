@@ -29,16 +29,16 @@ is reachable the build gets `0.1.0+<sha>` so artifacts are never ambiguous.
 `--publish` uploads to the bucket and refreshes `latest.json`:
 
 ```
-fasberry/<channel>/<version>/<platform>/<file>
-fasberry/<channel>/<version>/<platform>/<file>.sha256
-fasberry/<channel>/latest.json
+launcher/<channel>/<version>/<platform>/<file>
+launcher/<channel>/<version>/<platform>/<file>.sha256
+launcher/<channel>/latest.json
 ```
 
 Release notes are generated from git (`git log <prev-tag>..HEAD`) unless
 `--notes` is passed, and stored per version:
 
 ```
-fasberry/<channel>/<version>/notes.md
+launcher/<channel>/<version>/notes.md
 ```
 
 On a tag push CI also creates a GitHub Release with the same notes.
@@ -49,7 +49,7 @@ the artifact the in-app updater downloads (macOS `.app.tar.gz`, Windows
 downloads.
 
 A snapshot per version is written next to the artifacts
-(`fasberry/<channel>/<version>/latest.json`), which is what channel promotion and
+(`launcher/<channel>/<version>/latest.json`), which is what channel promotion and
 rollback read.
 
 Environment for publishing:

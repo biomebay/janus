@@ -345,7 +345,7 @@ mod tests {
 
   #[test]
   fn single_directory_unwraps_the_archive_root() {
-    let base = std::env::temp_dir().join(format!("biomebay-jre-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("janus-jre-{}", std::process::id()));
     let inner = base.join("jdk-21.0.1-jre");
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&inner).unwrap();
@@ -358,7 +358,7 @@ mod tests {
 
   #[test]
   fn tar_gz_archive_is_unpacked_as_is() {
-    let base = std::env::temp_dir().join(format!("biomebay-jre-tar-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("janus-jre-tar-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
 
@@ -385,7 +385,7 @@ mod tests {
 
   #[test]
   fn zip_archive_loses_the_top_directory() {
-    let base = std::env::temp_dir().join(format!("biomebay-jre-zip-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("janus-jre-zip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
 
@@ -407,7 +407,7 @@ mod tests {
 
   #[test]
   fn zip_entries_cannot_escape_the_target() {
-    let base = std::env::temp_dir().join(format!("biomebay-jre-slip-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("janus-jre-slip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
 
