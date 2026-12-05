@@ -8,8 +8,7 @@ const Toaster: Component<ToasterProps> = (props) => {
     <Sonner
       class="toaster group pointer-events-auto"
       toastOptions={{
-        // Minecraft-like box: dark rectangle, black border, white title,
-        // grey description, no rounding or shadow.
+        // Minecraft-like box: dark rectangle, black border, no rounding or shadow.
         classes: {
           toast:
             "group toast !rounded-none !border !border-black !bg-[#212121] !text-white !shadow-none !px-2 !py-2 !gap-2",

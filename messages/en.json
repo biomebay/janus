@@ -27,6 +27,8 @@
   "main_install": "Install",
   "main_update": "Update",
   "main_loading": "Loading...",
+  "main_download": "Download",
+  "main_download_hint": "Download this server's client and content",
   "main_preparing": "Preparing…",
   "main_preparing_percent": "Preparing… {percent}%",
   "main_exit_game": "Quit game",

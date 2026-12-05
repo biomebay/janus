@@ -176,6 +176,30 @@ mod tests {
   }
 
   #[test]
+  fn two_versions_get_separate_runtimes_under_one_root() {
+    let modern = RuntimeDescriptor {
+      minecraft: "1.20.4".to_string(),
+      loader: "fabric".to_string(),
+      loader_version: Some("0.16.14".to_string()),
+      java_major: 21,
+    };
+    let legacy = RuntimeDescriptor {
+      minecraft: "1.19.2".to_string(),
+      loader: "fabric".to_string(),
+      loader_version: Some("0.15.2".to_string()),
+      java_major: 17,
+    };
+
+    let modern_paths = RuntimePaths::new(Path::new("/games"), &modern);
+    let legacy_paths = RuntimePaths::new(Path::new("/games"), &legacy);
+
+    // Both live under runtimes/ but never share a client jar.
+    assert_eq!(modern_paths.root.parent(), legacy_paths.root.parent());
+    assert_ne!(modern_paths.root, legacy_paths.root);
+    assert_ne!(modern_paths.client, legacy_paths.client);
+  }
+
+  #[test]
   fn vanilla_does_not_need_a_loader_version() {
     let descriptor = RuntimeDescriptor {
       minecraft: "26.3".to_string(),

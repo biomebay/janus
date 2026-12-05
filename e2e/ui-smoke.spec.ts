@@ -115,8 +115,8 @@ test('the server list keeps card heights and scrolls instead of squeezing', asyn
   await expect(page.getByText('Играть', { exact: false })).toBeVisible()
 
   const layout = await page.evaluate(() => {
-    const cards = [...document.querySelectorAll('main button')].filter((element) =>
-      element.className.includes('h-36'),
+    const cards = [...document.querySelectorAll('main .h-36')].filter((element) =>
+      element.className.includes('rounded-xl'),
     )
     const list = cards[0]?.parentElement
 

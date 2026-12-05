@@ -2,9 +2,8 @@ use std::future::Future;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-use crate::common::{Job, Progress, ProgressPayload};
+use crate::common::{Job, ProgressPayload};
 
-/// How many times a single network step is attempted before giving up.
 pub const ATTEMPTS: u32 = 4;
 
 pub fn emit(app: &AppHandle, message: impl Into<String>, percentage: f64) {
@@ -13,7 +12,24 @@ pub fn emit(app: &AppHandle, message: impl Into<String>, percentage: f64) {
       "download-progress",
       ProgressPayload {
         message: message.into(),
-        percentage,
+        percentage: Some(percentage),
+        received: None,
+        total: None,
+        bytes_per_second: None,
+      },
+    )
+    .ok();
+}
+
+/// Message without a percentage: a retry is not a new stage, so the bar keeps
+/// the last real value instead of dropping back to zero.
+pub fn emit_message(app: &AppHandle, message: impl Into<String>) {
+  app
+    .emit(
+      "download-progress",
+      ProgressPayload {
+        message: message.into(),
+        percentage: None,
         received: None,
         total: None,
         bytes_per_second: None,
@@ -45,7 +61,7 @@ where
       Err(error) => {
         last = Some(error);
         if attempt < ATTEMPTS {
-          emit(app, format!("{label}: {} {attempt}/{ATTEMPTS}", crate::tr!("повтор", "retry")), 0.0);
+          emit_message(app, format!("{label}: {} {attempt}/{ATTEMPTS}", crate::tr!("повтор", "retry")));
           // A backoff is a pause: the player pressing stop during it must not
           // wait for the remaining attempts.
           match job {
@@ -70,12 +86,12 @@ pub async fn download_verified(
   path: &std::path::Path,
   job: Job,
   sha1: Option<&str>,
-  mut progress: Option<&mut Progress<'_>>,
+  progress: Option<&crate::common::Progress<'_>>,
 ) -> Result<(), String> {
   for attempt in 1..=ATTEMPTS {
     crate::diag::info(format!("download attempt {attempt}/{ATTEMPTS}: {url}"));
 
-    let result = crate::common::download_file(url, path, job, progress.as_deref_mut()).await;
+    let result = crate::common::download_file(url, path, job, progress).await;
 
     match result {
       Ok(()) => {
@@ -101,7 +117,7 @@ pub async fn download_verified(
     }
 
     if attempt < ATTEMPTS {
-      emit(app, format!("{} {attempt}/{ATTEMPTS}", crate::tr!("Повтор загрузки", "Retry download")), 0.0);
+      emit_message(app, format!("{} {attempt}/{ATTEMPTS}", crate::tr!("Повтор загрузки", "Retry download")));
       tokio::time::sleep(backoff(attempt)).await;
     }
   }

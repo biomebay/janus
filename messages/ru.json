@@ -27,6 +27,8 @@
   "main_install": "Установить",
   "main_update": "Обновить",
   "main_loading": "Загрузка...",
+  "main_download": "Скачать",
+  "main_download_hint": "Скачать клиент и контент этого сервера",
   "main_preparing": "Подготовка…",
   "main_preparing_percent": "Подготовка… {percent}%",
   "main_exit_game": "Выйти из игры",

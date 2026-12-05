@@ -36,8 +36,7 @@ const NewsList = () => {
   const newsData = useAtomAccessor($news.fetch.dataAtom)
 
   onMount(() => {
-    // The list may have been fetched (and failed) during app init, so make the
-    // tab self-sufficient: always ensure there is data when it is opened.
+    // The init fetch may have failed; make the tab self-sufficient.
     if (!newsData()) $news.fetch(ctx).catch(() => undefined)
   })
 

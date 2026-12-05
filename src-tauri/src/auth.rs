@@ -230,9 +230,8 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
   }))
 }
 
-/// One-shot join ticket for the Velocity gate. The ticket is bound to the
-/// account and the chosen backend and is consumed on login, so it only lives in
-/// memory, the hosts file and the handshake.
+/// One-shot join ticket for the Velocity gate, bound to the account and the
+/// chosen backend. It only lives in memory, the hosts file and the handshake.
 pub async fn request_join_ticket(server: Option<&str>) -> Result<String, String> {
   let Some(token) = load_token() else {
     return Err(crate::tr!("Сначала войдите в лаунчер", "Sign in to the launcher first").to_string());

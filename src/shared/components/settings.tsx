@@ -61,7 +61,6 @@ const SelectTargetButton: Component<SelectTargetButtonProps> = (props) => {
 
 const $bgIsActive = (id: number) => atom((ctx) => ctx.spy($appearance.bgImg).id === id)
 
-/** Settings are grouped, not a flat list: a title and a rule per category. */
 const Category: Component<{ title: string, children: JSX.Element }> = (props) => (
   <section class="flex flex-col gap-4 w-full">
     <div class="flex items-center gap-4 w-full">
@@ -82,7 +81,6 @@ const LOCALES = [
   { id: "en", label: "English" },
 ] as const
 
-/** A scrollable list instead of one button per language. */
 const LocaleSelect = () => {
   const [open, setOpen] = createSignal(false)
   const current = () => LOCALES.find((locale) => locale.id === getLocale()) ?? LOCALES[0]
@@ -299,8 +297,7 @@ export const Settings = () => {
     if (tapTimer) clearTimeout(tapTimer)
   })
 
-  // The game directory and JVM cannot change while files are being installed
-  // or a launch is being prepared.
+  // Paths cannot change while files are installed or a launch is prepared.
   const pathsLocked = () =>
     launching() || Object.values(prefetchStates()).some((state) => state.running)
 

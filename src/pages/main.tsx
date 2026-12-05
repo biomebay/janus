@@ -1,7 +1,7 @@
 import { Icon } from "../shared/ui/icon";
 import {
-  baseBundleKey, cancelPlay, $dwnld, $content, $game, $playTarget, $prefetch, $selectedServer,
-  $serverStatus, serverBundleKey, startPlay, StatusPayload
+  baseBundleKey, cancelPlay, $dwnld, $content, $game, isCancelled, $playTarget, $prefetch,
+  $selectedServer, $serverStatus, serverBundleKey, startPlay, StatusPayload
 } from "../shared/components/main.model";
 import { $pack, $packState, $packUpdating } from "../shared/components/pack.model";
 import { formatBytes, formatEta } from "../shared/lib/format";
@@ -70,10 +70,7 @@ const Play = () => {
   )
 }
 
-/**
- * Manual resource pack refresh: disabled while the installed pack matches the
- * server, the tooltip tells when it was installed last.
- */
+/** Manual pack refresh, disabled while the installed pack matches the server. */
 const PackRefresh = () => {
   const ctx = useCtx()
   const check = useAtomAccessor($packState.check)
@@ -130,10 +127,8 @@ const PlayButton = () => {
   const target = useAtomAccessor($playTarget)
   const states = useAtomAccessor($prefetch.states)
   const messages = useAtomAccessor($prefetch.msg)
-  const percents = useAtomAccessor($prefetch.percent)
   const servers = useAtomAccessor($serverStatus.fetch.dataAtom)
 
-  // The state that gates the button belongs to the server Play would launch.
   const currentKey = () =>
     target() ?? Object.values(states()).find((state) => state.running)?.server ?? null
   const current = () => {
@@ -141,20 +136,14 @@ const PlayButton = () => {
     return key ? states()[key] : undefined
   }
 
-  // Locked only while an install is actually running for this server. A missing
-  // entry means the launch will install on demand, not that the UI is stuck.
+  // Play is never locked by a background install: a launch cancels the prefetch
+  // and takes over.
   const preparing = () => {
     const state = current()
-    return state
-      ? state.running || (!state.ready && !state.error)
-      : Object.values(states()).some((state) => state.running)
+    return Boolean(state && (state.running || (!state.ready && !state.error)))
   }
 
   const noServer = () => Boolean(servers()) && !target()
-  const percent = () => {
-    const key = currentKey()
-    return key ? Math.round(percents()[key] ?? 0) : 0
-  }
   const message = () => {
     const key = currentKey()
     return key ? messages()[key] : undefined
@@ -163,12 +152,6 @@ const PlayButton = () => {
   const label = () => {
     if (isDownloading()) return m.main_loading()
     if (noServer()) return m.main_choose_server()
-    if (preparing()) {
-      const value = percent()
-      return value > 0 && value < 100
-        ? m.main_preparing_percent({ percent: String(value) })
-        : m.main_preparing()
-    }
 
     switch (contentState()) {
       case "missing":
@@ -185,7 +168,7 @@ const PlayButton = () => {
       <Button
         onClick={() => startPlay(ctx)}
         variant="success"
-        disabled={isDownloading() || preparing() || noServer()}
+        disabled={isDownloading() || noServer()}
         title={preparing() ? message() : undefined}
         class="w-full"
       >
@@ -302,7 +285,11 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
   };
   const install = () => states()[props.shortName];
   const installing = () => install()?.running === true;
-  const failed = () => Boolean(install()?.error);
+  // A launch cancels the background install on purpose: not a failure.
+  const failed = () => {
+    const error = install()?.error
+    return Boolean(error) && !isCancelled(error)
+  };
   const percent = () => Math.round(percents()[props.shortName] ?? 0);
   const locked = () => launching() || Boolean(gamePid());
 
@@ -311,12 +298,27 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
     if (props.available && !locked()) $serverStatus.selected.select(ctx, props.shortName)
   }
 
+  // Downloads start only from an explicit click: selecting a server never
+  // installs anything in the background.
+  const downloadable = () => props.available && !installing() && !locked() && contentState() !== "ready";
+  const download = () => {
+    if (!downloadable()) return
+    $prefetch.start(ctx, props.shortName)
+  }
+
   return (
-    <button
-      type="button"
-      disabled={!props.available || locked()}
+    <div
+      role="button"
+      tabIndex={0}
+      aria-disabled={!props.available || locked()}
       class="flex shrink-0 flex-col group border-2 cursor-pointer relative overflow-hidden rounded-xl h-36 w-full transition-colors"
       onClick={handleSelect}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          handleSelect()
+        }
+      }}
       classList={{
         'border-white/80': isSelected(),
         'border-white/10': !isSelected(),
@@ -351,9 +353,32 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
       </Show>
 
       <div class="flex shrink-0 flex-col px-3 py-2 items-start justify-center w-full bg-black">
-        <p class="w-full truncate font-semibold">
-          {props.fullname}
-        </p>
+        <div class="flex w-full items-center gap-2">
+          <p class="flex-1 min-w-0 truncate font-semibold">
+            {props.fullname}
+          </p>
+          <Show when={downloadable()}>
+            <span
+              role="button"
+              tabIndex={0}
+              class="shrink-0 rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-white transition-colors hover:bg-white/25"
+              title={m.main_download_hint()}
+              onClick={(event) => {
+                event.stopPropagation()
+                download()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  download()
+                }
+              }}
+            >
+              {contentState() === "outdated" ? m.main_update() : m.main_download()}
+            </span>
+          </Show>
+        </div>
         <p class="w-full truncate font-medium">
           {installing()
             ? m.main_preparing_percent({ percent: String(percent()) })
@@ -373,7 +398,7 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
           <div class="h-full bg-green-500 transition-all duration-300" style={{ width: `${percent()}%` }} />
         </div>
       </Show>
-    </button>
+    </div>
   )
 }
 
@@ -399,8 +424,8 @@ export const Main = () => {
   const ctx = useCtx()
 
   onMount(() => {
-    // The list must survive panel hiccups and backend restarts, so it is polled
-    // while the screen is open instead of being fetched once per session.
+    // Poll while the screen is open so panel hiccups and backend restarts do
+    // not wipe the list.
     const timer = setInterval(() => $serverStatus.fetch(ctx), STATUS_REFRESH_MS)
     const onVisible = () => {
       if (document.visibilityState === "visible") $serverStatus.fetch(ctx)

@@ -51,12 +51,9 @@ export default defineConfig(async (): Promise<UserConfig> => ({
     }),
     analyzer({ enabled: false, openAnalyzer: true })
   ],
-  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-  // 1. prevent Vite from obscuring rust errors
+  // Vite options tailored for Tauri development.
   clearScreen: false,
-  // Env variables starting with the item of `envPrefix` will be exposed in tauri's source code through `import.meta.env`.
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
-  // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,
     strictPort: true,

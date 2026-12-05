@@ -38,9 +38,8 @@ function apiBase(): string {
 }
 
 /**
- * The only transport rule set: a bounded request, offline detection and the
- * 401 redirect. openapi-fetch gets a normal fetch, so 4xx bodies stay readable
- * instead of being thrown away.
+ * Bounded request, offline detection and the 401 redirect. A plain fetch is
+ * passed to openapi-fetch so readable 4xx bodies are not thrown away.
  */
 function createFetch(): (input: Request) => Promise<Response> {
   const base = apiBase()
@@ -78,10 +77,7 @@ function createFetch(): (input: Request) => Promise<Response> {
   }
 }
 
-/**
- * Typed client generated from the API OpenAPI schema (`bun run gen:openapi`).
- * New endpoints should use it instead of hand-written payload types.
- */
+/** Typed client from the generated OpenAPI schema (`bun run gen:openapi`). */
 export function api(): Client<paths> {
   if (typed) return typed
 
@@ -93,7 +89,7 @@ export function api(): Client<paths> {
   return typed
 }
 
-/** One-shot reachability probe; returns the failure text with the origin, or null. */
+/** One-shot reachability probe; returns the failure text or null. */
 export async function probeApi(): Promise<string | null> {
   const base = apiBase()
 

@@ -1,15 +1,19 @@
-use crate::common::{ensure_not_cancelled, get_game_dir, read_json, Job, Progress};
+use crate::common::{
+  emit_prefetch, ensure_not_cancelled, get_game_dir, read_json, Job, Progress, Sink,
+};
 use crate::mojang::{
   artifact_path, library_allowed, native_artifact, AssetIndexFile, VersionManifest,
 };
 use crate::pack::{content_manifest_url, ensure_pack_enabled};
 use crate::retry::{download_verified, emit, with_retry};
 use crate::runtime::{LoaderProfile, RuntimeDescriptor, RuntimePaths, VersionIndex};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// API origin baked into this build; the UI uses it when the bundle was built
@@ -19,10 +23,9 @@ pub fn api_base() -> &'static str {
   crate::common::api_base()
 }
 
-/// Proxy entry point used when the player did not pick a server.
 /// Per-server virtual host in front of the proxy: Velocity `forced-hosts` maps
-/// `<id>.play.fasberry.fun` to the backend, the launcher only teaches the game
-/// JVM to resolve it (see `prepare_server_hosts`).
+/// `<id>.play.fasberry.fun` to a backend; the launcher only teaches the game JVM
+/// to resolve it (see `prepare_server_hosts`).
 const SERVER_SUFFIX: &str = ".play.fasberry.fun";
 /// Proxy address the game is routed to. Staging builds point it at the LAN
 /// proxy (`PROXY_HOST`), prod keeps the public name.
@@ -294,8 +297,7 @@ struct PidRecord {
 }
 
 /// Birth time of a live process, or `None` once it is gone. One refresh covers
-/// both the liveness check and the PID-reuse guard; `game_status` is polled, so
-/// a second full scan here would be wasted work.
+/// both liveness and the PID-reuse guard; `game_status` is polled.
 fn process_start_token(pid: u32) -> Option<String> {
   let mut system = sysinfo::System::new();
 
@@ -369,7 +371,6 @@ pub fn game_status() -> Option<u32> {
   running_pid()
 }
 
-/// Stops the client instance started by this launcher.
 #[tauri::command]
 pub fn kill_game(app: AppHandle) -> Result<(), String> {
   // A launch may still be downloading/installing: cancel it as well, otherwise
@@ -414,7 +415,6 @@ pub fn kill_game(app: AppHandle) -> Result<(), String> {
   Ok(())
 }
 
-/// Guards against launching the game twice.
 /// Guards the whole download-and-launch pipeline, released when `play_action`
 /// returns (after that the game is tracked by the pid file).
 static LAUNCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -464,6 +464,9 @@ async fn install_client(
   runtime: &RuntimeDescriptor,
   paths: &RuntimePaths,
   job: Job,
+  sink: &Sink,
+  from: f64,
+  to: f64,
 ) -> Result<VersionManifest, String> {
   crate::diag::info("stage: client");
   paths.ensure()?;
@@ -540,7 +543,13 @@ async fn install_client(
   };
 
   if !client_ready {
-    let mut progress = Progress::new(app, "download-progress", crate::tr!("Загрузка клиента Minecraft…", "Downloading the Minecraft client…"), 2.0, 12.0);
+    let progress = Progress::new(
+      app,
+      sink.clone(),
+      crate::tr!("Загрузка клиента Minecraft…", "Downloading the Minecraft client…"),
+      from,
+      to,
+    );
 
     download_verified(
       app,
@@ -548,7 +557,7 @@ async fn install_client(
       &paths.client,
       job,
       artifact.sha1.as_deref(),
-      Some(&mut progress),
+      Some(&progress),
     )
     .await?;
   }
@@ -613,6 +622,9 @@ async fn install_loader(
   runtime: &RuntimeDescriptor,
   paths: &RuntimePaths,
   job: Job,
+  sink: &Sink,
+  from: f64,
+  to: f64,
 ) -> Result<Option<LoaderProfile>, String> {
   if runtime.is_vanilla() {
     let _ = fs::remove_file(&paths.loader_json);
@@ -663,7 +675,11 @@ async fn install_loader(
 
   for (index, library) in profile.libraries.iter().enumerate() {
     ensure_not_cancelled(job)?;
-    emit(app, format!("Loader: {}/{total}", index + 1), 12.0 + ((index + 1) as f64 / total as f64) * 4.0);
+    sink.emit(
+      app,
+      format!("Loader: {}/{total}", index + 1),
+      from + ((index + 1) as f64 / total as f64) * (to - from),
+    );
 
     let Some(relative) = maven_path(&library.name) else { continue };
     let path = game_dir.join("libraries").join(&relative);
@@ -706,6 +722,9 @@ async fn install_libraries(
   manifest: &VersionManifest,
   paths: &RuntimePaths,
   job: Job,
+  sink: &Sink,
+  from: f64,
+  to: f64,
 ) -> Result<(), String> {
   crate::diag::info("stage: libraries");
   let natives_dir = &paths.natives;
@@ -747,10 +766,10 @@ async fn install_libraries(
 
     download_verified(app, url, path, job, sha1.as_deref(), None).await?;
     if index % 10 == 0 || index + 1 == jars.len() {
-      emit(
+      sink.emit(
         app,
         format!("{}: {}/{}", crate::tr!("Библиотеки", "Libraries"), index + 1, jars.len()),
-        16.0 + ((index + 1) as f64 / total.max(1) as f64) * 14.0,
+        from + ((index + 1) as f64 / total.max(1) as f64) * (to - from),
       );
     }
   }
@@ -771,7 +790,7 @@ async fn install_libraries(
     extract_natives(path, natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
   }
 
-  emit(app, crate::tr!("Библиотеки готовы", "Libraries ready"), 32.0);
+  sink.emit(app, crate::tr!("Библиотеки готовы", "Libraries ready"), to);
   Ok(())
 }
 
@@ -808,7 +827,6 @@ fn extract_natives(archive: &Path, target: &Path) -> Result<(), String> {
   Ok(())
 }
 
-/// Step 4: custom Biomebay content (configs, mods, resource pack descriptor).
 fn manifest_cache_path() -> PathBuf {
   crate::common::get_game_dir().join("logs").join("manifest.cache.json")
 }
@@ -927,15 +945,19 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
   Some(FileStamp { size: meta.len(), mtime })
 }
 
+/// Step 4: custom Biomebay content (configs, mods, resource pack descriptor).
 async fn sync_content(
   app: &AppHandle,
   game_dir: &Path,
   server: Option<&str>,
   minecraft: &str,
   job: Job,
+  sink: &Sink,
+  from: f64,
+  to: f64,
 ) -> Result<ContentManifest, String> {
   crate::diag::info("stage: content");
-  emit(app, crate::tr!("Проверка файлов…", "Checking files…"), 33.0);
+  sink.emit(app, crate::tr!("Проверка файлов…", "Checking files…"), from);
 
   let manifest = fetch_content_manifest(app, Some(job)).await?;
   let mut state = read_content_state(game_dir);
@@ -972,15 +994,20 @@ async fn sync_content(
   }
 
   let total = files.len().max(1);
+  let step = (to - from) / total as f64;
 
   for (index, file) in files.iter().enumerate() {
     ensure_not_cancelled(job)?;
 
     let local = game_dir.join(&file.path);
+    let window_from = from + index as f64 * step;
+    let window_to = from + (index + 1) as f64 * step;
+    let stage = format!("{}: {}/{}", crate::tr!("Файлы", "Files"), index + 1, total);
 
     // Cheap check first: an unchanged file (size + mtime) is not hashed again.
     if let Some(stamp) = state.files.get(&file.path) {
       if file_stamp(&local).is_some_and(|current| current.size == stamp.size && current.mtime == stamp.mtime) {
+        sink.emit(app, stage, window_to);
         continue;
       }
     }
@@ -989,8 +1016,13 @@ async fn sync_content(
       if let Some(stamp) = file_stamp(&local) {
         state.files.insert(file.path.clone(), stamp);
       }
+      sink.emit(app, stage, window_to);
       continue;
     }
+
+    // Large jars stream their own bytes into the file's share of the range, so
+    // a slow pack download does not look frozen.
+    let progress = Progress::new(app, sink.clone(), stage.clone(), window_from, window_to);
 
     // A presigned URL can expire during a long sync: refresh the manifest once
     // and retry with the fresh link.
@@ -1002,7 +1034,7 @@ async fn sync_content(
       let current = url.clone();
 
       match with_retry(app, &format!("{} {}", crate::tr!("Файл", "File"), file.path), Some(job), || Box::pin(async {
-        crate::common::download_file(&current, &target, job, None).await
+        crate::common::download_file(&current, &target, job, Some(&progress)).await
       }))
       .await
       {
@@ -1036,11 +1068,7 @@ async fn sync_content(
       state.files.insert(file.path.clone(), stamp);
     }
 
-    emit(
-      app,
-      format!("{}: {}/{}", crate::tr!("Файлы", "Files"), index + 1, total),
-      33.0 + ((index + 1) as f64 / total as f64) * 3.0,
-    );
+    sink.emit(app, stage, window_to);
   }
 
   // Everything the selected bundles need must be on disk before the game starts.
@@ -1089,12 +1117,26 @@ async fn sync_content(
   Ok(manifest)
 }
 
-/// A few missing objects (skins, sounds) do not stop the client, but a broken
-/// CDN should fail the launch instead of silently shipping a stripped game.
+/// A few missing assets (skins, sounds) are tolerable; a broken CDN should fail
+/// the launch instead of shipping a stripped game.
 const MAX_SKIPPED_ASSETS: usize = 5;
 
-/// Step 5: vanilla assets (objects) for the asset index declared in the manifest.
-async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionManifest, job: Job) -> Result<(), String> {
+/// Asset objects are tiny and latency-bound, so they are fetched in parallel:
+/// ~3.8k sequential requests to Mojang's CDN take 15+ minutes on a home link.
+const ASSET_CONCURRENCY: usize = 32;
+
+/// Step 5: vanilla assets for the asset index declared in the manifest.
+///
+/// `sink` and `from`/`to` route progress to the launch bar or the prefetch card.
+async fn install_assets(
+  app: &AppHandle,
+  game_dir: &Path,
+  manifest: &VersionManifest,
+  job: Job,
+  sink: &Sink,
+  from: f64,
+  to: f64,
+) -> Result<(), String> {
   crate::diag::info("stage: assets");
   let index = &manifest.asset_index;
 
@@ -1138,12 +1180,19 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
   let parsed: AssetIndexFile = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", crate::tr!("Индекс ассетов", "Asset index")))?;
   let total = parsed.objects.len().max(1);
 
+  let report = |done: usize| {
+    sink.emit(
+      app,
+      format!("{}: {done}/{total}", crate::tr!("Ресурсы", "Assets")),
+      from + (done as f64 / total as f64) * (to - from),
+    );
+  };
+
+  // The same index file backs every launch: only missing objects are fetched.
   let mut done = 0usize;
-  let mut skipped = 0usize;
+  let mut pending: Vec<String> = Vec::with_capacity(parsed.objects.len());
 
   for object in parsed.objects.values() {
-    ensure_not_cancelled(job)?;
-
     // The index comes from Mojang over the network; a malformed hash used to
     // panic here (panic = abort kills the whole launcher).
     if !valid_sha1(&object.hash) {
@@ -1154,23 +1203,45 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
       ));
     }
 
-    let prefix = &object.hash[..2];
-    let path = game_dir.join("assets/objects").join(prefix).join(&object.hash);
+    let path = game_dir.join("assets/objects").join(&object.hash[..2]).join(&object.hash);
 
-    if path.exists() {
+    if path.is_file() {
       done += 1;
-      continue;
+    } else {
+      pending.push(object.hash.clone());
     }
+  }
+
+  if pending.is_empty() {
+    report(done);
+    return Ok(());
+  }
+
+  report(done);
+
+  let mut skipped = 0usize;
+  let mut last_emit = Instant::now();
+
+  let mut downloads = futures_util::stream::iter(pending.into_iter().map(|hash| async move {
+    let prefix = &hash[..2];
+    let path = game_dir.join("assets/objects").join(prefix).join(&hash);
 
     // Mojang's CDN now serves objects as /<prefix>/<full-hash>, while the file
     // on disk keeps the classic layout /<prefix>/<hash-without-prefix>.
-    let url = format!("https://resources.download.minecraft.net/{prefix}/{}", object.hash);
+    let url = format!("https://resources.download.minecraft.net/{prefix}/{hash}");
+    let result = download_verified(app, &url, &path, job, Some(&hash), None).await;
 
-    // A handful of missing objects (skins, sounds) is tolerable; a broken CDN
-    // fails the launch below instead of silently shipping a stripped game.
-    if let Err(error) = download_verified(app, &url, &path, job, Some(&object.hash), None).await {
+    (hash, result)
+  }))
+  .buffer_unordered(ASSET_CONCURRENCY);
+
+  while let Some((hash, result)) = downloads.next().await {
+    ensure_not_cancelled(job)?;
+    done += 1;
+
+    if let Err(error) = result {
       skipped += 1;
-      crate::diag::warn(format!("asset skipped: {error}"));
+      crate::diag::warn(format!("asset skipped: {hash}: {error}"));
 
       if skipped >= MAX_SKIPPED_ASSETS {
         return Err(format!(
@@ -1178,20 +1249,15 @@ async fn install_assets(app: &AppHandle, game_dir: &Path, manifest: &VersionMani
           crate::tr!("Не удалось скачать ресурсы игры", "Failed to download the game assets")
         ));
       }
-
-      continue;
     }
 
-    done += 1;
-    if done % 25 == 0 || done == total {
-      emit(
-        app,
-        format!("{}: {done}/{total}", crate::tr!("Ресурсы", "Assets")),
-        36.0 + (done as f64 / total as f64) * 48.0,
-      );
+    if last_emit.elapsed() >= Duration::from_millis(200) || done == total {
+      last_emit = Instant::now();
+      report(done);
     }
   }
 
+  report(done);
   Ok(())
 }
 
@@ -2041,7 +2107,6 @@ fn no_catalog_servers() -> String {
   crate::tr!("В каталоге нет доступных серверов", "The catalog has no servers").to_string()
 }
 
-/// Server and client the launch will use.
 struct PlayTarget {
   server: String,
   runtime: RuntimeDescriptor,
@@ -2221,7 +2286,6 @@ fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest: &ContentMa
   Err(format!("{message}: {} ({})", target.server, target.runtime.minecraft))
 }
 
-/// Per-server background install state.
 #[derive(Clone, Default, serde::Serialize)]
 pub struct PrefetchState {
   server: Option<String>,
@@ -2261,24 +2325,6 @@ pub fn prefetch_status() -> std::collections::HashMap<String, PrefetchState> {
 #[tauri::command]
 pub fn cancel_prefetch() {
   Job::Prefetch.request();
-}
-
-#[derive(Clone, serde::Serialize)]
-struct PrefetchProgress {
-  server: String,
-  message: String,
-  percentage: f64,
-}
-
-fn emit_prefetch(app: &AppHandle, server: &str, message: impl Into<String>, percentage: f64) {
-  let _ = app.emit(
-    "prefetch-progress",
-    PrefetchProgress {
-      server: server.to_string(),
-      message: message.into(),
-      percentage,
-    },
-  );
 }
 
 /// Installs one server's client, content and pack in the background.
@@ -2360,24 +2406,30 @@ async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) 
   let _install = install_lock().lock().await;
   ensure_not_cancelled(job)?;
 
+  let sink = Sink::Server(target.server.clone());
+
   emit_prefetch(app, &target.server, format!("{}: {}", crate::tr!("Клиент", "Client"), target.runtime.minecraft), 5.0);
-  let manifest = install_client(app, game_dir, &target.runtime, &paths, job).await?;
-  install_loader(app, game_dir, &target.runtime, &paths, job).await?;
-  install_libraries(app, game_dir, &manifest, &paths, job).await?;
+  let manifest = install_client(app, game_dir, &target.runtime, &paths, job, &sink, 5.0, 15.0).await?;
+  install_loader(app, game_dir, &target.runtime, &paths, job, &sink, 15.0, 18.0).await?;
+  install_libraries(app, game_dir, &manifest, &paths, job, &sink, 18.0, 35.0).await?;
   ensure_not_cancelled(job)?;
 
-  emit_prefetch(app, &target.server, format!("Java {}", target.runtime.java_major), 45.0);
-  crate::java::ensure_jre(app, game_dir, target.runtime.java_major, 45.0, 52.0, job).await?;
+  emit_prefetch(app, &target.server, format!("Java {}", target.runtime.java_major), 35.0);
+  crate::java::ensure_jre(app, game_dir, target.runtime.java_major, 35.0, 52.0, job, &sink).await?;
   ensure_not_cancelled(job)?;
 
-  emit_prefetch(app, &target.server, crate::tr!("Проверка файлов…", "Checking files…"), 55.0);
-  let content = sync_content(app, game_dir, Some(&target.server), &target.runtime.minecraft, job).await?;
-  install_assets(app, game_dir, &manifest, job).await?;
+  // Content 52-68 and assets 68-90: the two heavy stages report their own
+  // progress, so the card no longer sits on one number for the whole install.
+  let content = sync_content(app, game_dir, Some(&target.server), &target.runtime.minecraft, job, &sink, 52.0, 68.0).await?;
+  install_assets(app, game_dir, &manifest, job, &sink, 68.0, 90.0).await?;
   enforce_client_mod(game_dir, target, &content)?;
 
   emit_prefetch(app, &target.server, crate::tr!("Ресурс-пак…", "Resource pack…"), 90.0);
   ensure_pack_enabled(Some(&target.server))
     .map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
+  if let Err(error) = crate::pack::adopt_synced_pack(app, Some(&target.server)).await {
+    crate::diag::warn(format!("pack meta: {error}"));
+  }
 
   record_server_install(game_dir, target, &content);
 
@@ -2396,6 +2448,11 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   let game_dir = get_game_dir();
   ensure_single_instance(&game_dir)?;
 
+  // A background install may hold the install lock for minutes. The player's
+  // launch wins: the prefetch stops at its next cancel check instead of the
+  // Play button waiting for it to finish.
+  Job::Prefetch.request();
+
   emit(app, crate::tr!("Подготовка…", "Preparing…"), 0.0);
   fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
 
@@ -2413,23 +2470,28 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   ));
   emit(app, format!("{} {}", crate::tr!("Клиент", "Client"), runtime.minecraft), 1.0);
 
+  let sink = Sink::Event("download-progress");
+
   // The background prefetch may still be writing the same files.
   let (manifest, loader, java, mods) = {
     let _install = install_lock().lock().await;
 
-    let manifest = install_client(app, &game_dir, runtime, &paths, job).await?;
-    let loader = install_loader(app, &game_dir, runtime, &paths, job).await?;
-    install_libraries(app, &game_dir, &manifest, &paths, job).await?;
+    let manifest = install_client(app, &game_dir, runtime, &paths, job, &sink, 2.0, 12.0).await?;
+    let loader = install_loader(app, &game_dir, runtime, &paths, job, &sink, 12.0, 16.0).await?;
+    install_libraries(app, &game_dir, &manifest, &paths, job, &sink, 16.0, 32.0).await?;
 
     emit(app, format!("Java {}", runtime.java_major), 33.0);
-    let java = crate::java::ensure_jre(app, &game_dir, runtime.java_major, 33.0, 36.0, job).await?;
+    let java = crate::java::ensure_jre(app, &game_dir, runtime.java_major, 33.0, 36.0, job, &sink).await?;
 
-    let content = sync_content(app, &game_dir, server, &target.runtime.minecraft, job).await?;
-    install_assets(app, &game_dir, &manifest, job).await?;
+    let content = sync_content(app, &game_dir, server, &target.runtime.minecraft, job, &sink, 36.0, 40.0).await?;
+    install_assets(app, &game_dir, &manifest, job, &sink, 40.0, 88.0).await?;
     enforce_client_mod(&game_dir, &target, &content)?;
 
     emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
     ensure_pack_enabled(server).map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
+    if let Err(error) = crate::pack::adopt_synced_pack(app, server).await {
+      crate::diag::warn(format!("pack meta: {error}"));
+    }
     record_server_install(&game_dir, &target, &content);
 
     let mods: Vec<PathBuf> = content_mods(&content, &target.server, &target.runtime.minecraft)
@@ -2603,7 +2665,6 @@ mod tests {
       ]
     );
 
-    // Legacy base jars under mods/ are auto-loaded by Fabric, never passed twice.
     assert!(content_mods(&manifest, "bisquite", "1.20.4").is_empty());
   }
 

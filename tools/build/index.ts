@@ -99,7 +99,6 @@ console.log(
 
 // Vite inlines these at build time; the public endpoint defaults live in
 // vite.config.ts and only change here when --api overrides them.
-// A publish-only run uploads what an earlier step built and touches nothing.
 if (!dryRun && !publishOnly) {
   const buildEnv = [
     `VITE_BUILD_VERSION=${version}`,

@@ -1,7 +1,7 @@
 import { action, atom, type Ctx } from "@reatom/core";
 import { withAssign } from "@reatom/primitives";
 import { $news } from "./news.model";
-import { $game, $playTarget, $prefetch, $serverStatus } from "./main.model";
+import { $game, $playTarget, $serverStatus } from "./main.model";
 import { $pack } from "./pack.model";
 import { getVersion } from '@tauri-apps/api/app';
 import { $appearance, type BackgroundImage } from "./appearance.model";
@@ -12,8 +12,7 @@ import { m } from "../../paraglide/messages";
 import { toast } from "solid-sonner";
 import { $auth } from "./auth.model";
 
-// The pack chip follows the selected server, so it is re-checked when the
-// target changes instead of on every status poll.
+// Re-check the pack when the target changes, not on every status poll.
 //
 // Cross-model subscriber on purpose: main.model cannot import $pack because
 // pack.model imports $playTarget from main.model.
@@ -28,8 +27,7 @@ $serverStatus.fetch.onFulfill.onCall((ctx) => {
   $pack.check(ctx)
 })
 
-// Debug mode logs every reatom change to the console; the flag comes from the
-// API session or the local toggle in settings.
+// Debug logging follows the API session or the local settings switch.
 let disconnectLogger: (() => void) | null = null
 
 function applyDebugMode(ctx: Ctx, enabled: boolean) {
@@ -63,9 +61,6 @@ export const $app = atom(null, "app").pipe(
       $serverStatus.fetch(ctx)
       $news.fetch(ctx)
       $pack.check(ctx)
-      // Warm the default server so the first Play click does not wait for a
-      // cold client install.
-      $prefetch.start(ctx)
     }, `${name}.initFirstQueries`),
     init: action((ctx) => {
       $app.initAppInfo(ctx)

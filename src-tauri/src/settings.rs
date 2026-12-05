@@ -56,7 +56,6 @@ pub fn settings_bgimg_get() -> Option<BackgroundImage> {
   read_settings().background
 }
 
-/// Persists the chosen launcher background so it survives restarts.
 #[tauri::command]
 pub fn settings_bgimg_set(id: i64, url: String) -> Result<(), String> {
   let mut settings = read_settings();
@@ -76,7 +75,6 @@ pub fn settings_game_dir_set(path: String) -> Result<String, String> {
   set_game_dir(Some(&path)).map(|dir| dir.display().to_string())
 }
 
-/// JRE used to launch the game (configured or auto-detected).
 #[tauri::command]
 pub fn settings_java_get() -> String {
   resolve_java()
@@ -123,7 +121,6 @@ pub fn settings_locale_set(locale: String) -> Result<String, String> {
   Ok(locale)
 }
 
-/// Opens the game directory in Finder or Explorer.
 #[tauri::command]
 pub fn settings_game_dir_open() -> Result<(), String> {
   let dir = get_game_dir();

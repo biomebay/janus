@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 const ADOPTIUM_API: &str = "https://api.adoptium.net/v3/assets/latest";
-/// Self-hosted JREs win over GitHub: the Adoptium release CDN is slow for some
-/// players, while the content bucket is already used for every other download.
+/// Self-hosted JREs win over the Adoptium CDN: it is slow for some players,
+/// while the content bucket already serves every other download.
 fn jre_index_url() -> String {
   format!("{}/static/resourcepack/java/index.json", crate::common::volume_base())
 }
@@ -99,7 +99,6 @@ fn managed_binary(root: &Path) -> PathBuf {
   root.join(relative)
 }
 
-/// Already downloaded JRE for this major, if the binary is in place.
 pub fn installed(game_dir: &Path, major: u32) -> Option<PathBuf> {
   let binary = managed_binary(&managed_root(game_dir, major));
   binary.is_file().then_some(binary)
@@ -116,6 +115,7 @@ pub async fn ensure_jre(
   from: f64,
   to: f64,
   job: crate::common::Job,
+  sink: &crate::common::Sink,
 ) -> Result<PathBuf, String> {
   if let Some(binary) = installed(game_dir, major) {
     crate::diag::info(format!("java {major}: using managed {}", binary.display()));
@@ -133,11 +133,11 @@ pub async fn ensure_jre(
       jre.url.rsplit('/').next().unwrap_or("jre.tar.gz").to_string()
     });
 
-    return install_archive(app, game_dir, major, from, to, job, &jre.url, &jre.sha256, &name).await;
+    return install_archive(app, game_dir, major, from, to, job, sink, &jre.url, &jre.sha256, &name).await;
   }
 
   crate::diag::info(format!("java {major}: downloading Temurin JRE"));
-  download_jre(app, game_dir, major, from, to, job).await
+  download_jre(app, game_dir, major, from, to, job, sink).await
 }
 
 async fn download_jre(
@@ -147,6 +147,7 @@ async fn download_jre(
   from: f64,
   to: f64,
   job: crate::common::Job,
+  sink: &crate::common::Sink,
 ) -> Result<PathBuf, String> {
   let url = format!(
     "{ADOPTIUM_API}/{major}/hotspot?architecture={}&image_type=jre&os={}&vendor=eclipse",
@@ -174,7 +175,7 @@ async fn download_jre(
     .map(|asset| asset.binary.package)
     .ok_or_else(|| format!("{}: {major}", crate::tr!("Нет JRE для Java", "No JRE build for Java")))?;
 
-  install_archive(app, game_dir, major, from, to, job, &package.link, &package.checksum, &package.name).await
+  install_archive(app, game_dir, major, from, to, job, sink, &package.link, &package.checksum, &package.name).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -185,6 +186,7 @@ async fn install_archive(
   from: f64,
   to: f64,
   job: crate::common::Job,
+  sink: &crate::common::Sink,
   url: &str,
   checksum: &str,
   name: &str,
@@ -193,15 +195,9 @@ async fn install_archive(
   fs::create_dir_all(&java_dir).map_err(|e| e.to_string())?;
 
   let archive = java_dir.join(format!(".download-{}", name.replace(['/', '\\'], "_")));
-  let mut progress = crate::common::Progress::new(
-    app,
-    "download-progress",
-    format!("Java {major}"),
-    from,
-    to,
-  );
+  let progress = crate::common::Progress::new(app, sink.clone(), format!("Java {major}"), from, to);
 
-  crate::retry::download_verified(app, url, &archive, job, None, Some(&mut progress)).await?;
+  crate::retry::download_verified(app, url, &archive, job, None, Some(&progress)).await?;
 
   if !crate::common::verify_sha256_async(archive.clone(), checksum.to_string()).await {
     let _ = fs::remove_file(&archive);

@@ -4,9 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::AppHandle;
 
-/// Authenticated manifest endpoint: returns the content list with presigned
-/// URLs, so the volume bucket does not have to be public. Follows the API the
-/// build points at, otherwise a staging launcher asks prod for its manifest.
+/// Authenticated manifest with presigned URLs, so the volume bucket stays
+/// private. It follows the API origin the build points at.
 pub(crate) fn content_manifest_url() -> String {
   format!("{}/static/manifest", crate::auth::api_base())
 }
@@ -42,9 +41,6 @@ pub enum PackCheckState {
     current_version: Option<String>,
     current_installed_at: Option<u64>,
   },
-  // Unused: the frontend builds the "unknown" state itself when the request
-  // fails, Rust never returns it.
-  // Unknown { reason: String },
 }
 
 #[derive(Deserialize)]
@@ -199,6 +195,35 @@ pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
   fs::write(&options_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())
 }
 
+/// The content sync installs `resourcepacks/<name>` with hash verification but
+/// does not know the pack version. Record the same meta `pack_update` writes, so
+/// `pack_check` does not report a freshly synced pack as outdated.
+pub async fn adopt_synced_pack(app: &AppHandle, server: Option<&str>) -> Result<(), String> {
+  let (name, remote) = resolve_remote_meta(app, server).await?;
+  let target = resources_dir().join(&name);
+
+  // Adopt only what is actually on disk and matches the manifest.
+  if !target.is_file() || !verify_sha256(&target, &remote.sha256) {
+    return Ok(());
+  }
+
+  if read_meta(&meta_path(&name)).is_some_and(|installed| installed.sha256 == remote.sha256) {
+    return Ok(());
+  }
+
+  let mut meta = remote;
+  meta.installed_at = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .ok()
+    .map(|elapsed| elapsed.as_secs());
+
+  fs::write(
+    meta_path(&name),
+    serde_json::to_string(&meta).map_err(|e| e.to_string())?,
+  )
+  .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCheckState, String> {
   let server = server
@@ -252,9 +277,9 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
   let mut downloaded = false;
 
   for attempt in 1..=crate::retry::ATTEMPTS {
-    let mut progress = Progress::new(&app, "pack-progress", crate::tr!("Загрузка ресурс-пака…", "Downloading the resource pack…"), 0.0, 100.0);
+    let progress = Progress::new(&app, crate::common::Sink::Event("pack-progress"), crate::tr!("Загрузка ресурс-пака…", "Downloading the resource pack…"), 0.0, 100.0);
 
-    if let Err(error) = download_file(&remote.url, &target, crate::common::Job::Pack, Some(&mut progress)).await {
+    if let Err(error) = download_file(&remote.url, &target, crate::common::Job::Pack, Some(&progress)).await {
       if attempt == crate::retry::ATTEMPTS {
         return Err(error);
       }
@@ -266,7 +291,7 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
     let _ = fs::remove_file(&target);
 
     if attempt < crate::retry::ATTEMPTS {
-      crate::retry::emit(&app, format!("{}: {attempt}/{}", crate::tr!("Пак: повтор загрузки", "Pack: retry"), crate::retry::ATTEMPTS), 0.0);
+      crate::retry::emit_message(&app, format!("{}: {attempt}/{}", crate::tr!("Пак: повтор загрузки", "Pack: retry"), crate::retry::ATTEMPTS));
       tokio::time::sleep(std::time::Duration::from_millis(400 * 2u64.pow(attempt - 1))).await;
     }
   }
@@ -294,4 +319,21 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
   ensure_pack_enabled(server.as_deref())?;
 
   Ok(remote)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{options_line, pack_name};
+
+  #[test]
+  fn server_packs_are_named_after_the_server() {
+    assert_eq!(pack_name(None), "generated.zip");
+    assert_eq!(pack_name(Some("")), "generated.zip");
+    assert_eq!(pack_name(Some("bisquite")), "bisquite.zip");
+  }
+
+  #[test]
+  fn options_line_uses_the_1_20_array_form() {
+    assert_eq!(options_line("bisquite.zip"), r#"resourcePacks:["file/bisquite.zip"]"#);
+  }
 }

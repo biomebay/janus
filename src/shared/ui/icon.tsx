@@ -28,7 +28,6 @@ export function Icon(props: IconProps) {
         local.class
       )}
       viewBox={viewBox}
-      // focusable="false"
       aria-hidden
       {...rest}
     >

@@ -1,9 +1,8 @@
 //! Launcher self-update through `tauri-plugin-updater`.
 //!
-//! The endpoint and the public key are baked into the binary by `tools/build`
-//! (`--config` + `UPDATER_ENABLED`), so the launcher itself never talks
-//! to the bucket: it reads `<api>/releases/<channel>/latest.json` and follows the
-//! signed artifact URL from there.
+//! `tools/build` bakes the endpoint and public key into the binary, so the
+//! launcher reads `<api>/releases/<channel>/latest.json` directly and never
+//! talks to the bucket.
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};

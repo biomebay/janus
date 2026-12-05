@@ -11,9 +11,8 @@ use tauri::{AppHandle, Emitter};
 
 pub const FOLDER_NAME: &str = ".biomebay";
 
-/// One cancellable pipeline: a launch, a background prefetch or a pack update.
-/// Each flow owns its flag, so stopping a prefetch cannot abort an active
-/// launch (and the other way round).
+/// One cancellable pipeline: a launch, a prefetch or a pack update. Each flow
+/// owns its flag, so stopping one cannot abort another.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Job {
   Play,
@@ -50,8 +49,7 @@ impl Job {
 }
 
 /// Sentinel error the UI recognizes as "the player pressed stop". It carries no
-/// message on purpose: a cancel is not a failure, so it must not be shown as an
-/// error toast or get the "see the log" suffix.
+/// message on purpose: a cancel is not a failure and must not be toasted.
 pub const CANCELLED: &str = "__janus_cancelled__";
 
 pub fn cancelled_error() -> String {
@@ -66,9 +64,8 @@ pub fn ensure_not_cancelled(job: Job) -> Result<(), String> {
   }
 }
 
-/// Resolves once the job was stopped. Polls instead of using a wakeup so a
-/// stalled socket, a slow extraction or a retry backoff cannot keep the
-/// pipeline alive after the cancel; the worst-case latency is this interval.
+/// Resolves once the job was stopped. Polling keeps a stalled socket, a slow
+/// extraction or a retry backoff from outliving the cancel.
 pub async fn cancel_signal(job: Job) {
   while !job.cancelled() {
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -77,8 +74,7 @@ pub async fn cancel_signal(job: Job) {
 
 include!(concat!(env!("OUT_DIR"), "/build_env.rs"));
 
-/// Public API origin. Overridden at build time for staging builds
-/// (`API_BASE`), so binary artifacts keep talking to prod by default.
+/// Public API origin, overridable at build time for staging (`API_BASE`).
 pub fn api_base() -> &'static str {
   if API_BASE_OVERRIDE.is_empty() {
     "https://api.fasberry.fun"
@@ -108,11 +104,8 @@ fn https_host(url: &str) -> Option<&str> {
   (!host.is_empty()).then_some(host)
 }
 
-/// Requests to our own API/volume must carry the launcher session token.
-///
-/// Compares the host exactly: `https://api.fasberry.fun.attacker.tld` or
-/// `https://volume.fasberry.fun@evil` come from the content manifest and must
-/// never see the bearer token.
+/// Requests to our own API/volume carry the session token. Hosts are compared
+/// exactly, so `api.fasberry.fun.attacker.tld` never sees the bearer token.
 pub fn needs_auth(url: &str) -> bool {
   let Some(host) = https_host(url) else {
     return false;
@@ -153,9 +146,8 @@ pub async fn http_get(url: &str) -> Result<reqwest::Response, String> {
     .map_err(|e| crate::diag::describe_reqwest(url, &e))
 }
 
-/// Hides the console window a child process would otherwise spawn on Windows.
-/// The launcher runs as a GUI app, so every helper (tasklist, taskkill,
-/// powershell, java) would flash a cmd window without this flag.
+/// Hides the console window a child process would spawn on Windows; the
+/// launcher is a GUI app, so every helper would flash a cmd window otherwise.
 pub fn no_console(command: &mut std::process::Command) {
   #[cfg(target_os = "windows")]
   {
@@ -170,8 +162,7 @@ pub fn no_console(command: &mut std::process::Command) {
   }
 }
 
-/// Launcher config directory: holds config.json and settings.json, independent
-/// of where the game itself is installed.
+/// Launcher config directory, independent of the game install location.
 pub fn launcher_dir() -> PathBuf {
   directories::BaseDirs::new()
     .map(|base| base.config_dir().join(FOLDER_NAME))
@@ -221,8 +212,7 @@ fn expand_home(raw: &str) -> PathBuf {
   PathBuf::from(raw)
 }
 
-/// Directory the game is installed into: the configured one, or the launcher's
-/// own directory when nothing is set.
+/// Game install directory: configured, or the launcher directory by default.
 pub fn get_game_dir() -> PathBuf {
   read_launcher_config()
     .game_dir
@@ -289,9 +279,8 @@ pub fn resolve_java() -> String {
     .filter(|path| path.is_file())
     .collect();
 
-  // 1.20.4 needs 17+, and Fabric's bundled loader is happier on 21. A stale
-  // JAVA_HOME pointing at Java 8 otherwise wins silently and the game dies with
-  // UnsupportedClassVersionError.
+  // 1.20.4 needs 17+ and Fabric prefers 21. A stale JAVA_HOME on Java 8 would
+  // otherwise win and the game would die with UnsupportedClassVersionError.
   candidates
     .iter()
     .find(|path| java_major(path).is_some_and(|major| major >= 17))
@@ -326,7 +315,7 @@ pub fn java_for_major(required: u32) -> Option<(PathBuf, u32)> {
     match &best {
       None => best = Some((path, major)),
       Some((_, current)) if major < *current => best = Some((path, major)),
-      // Prefer the exact match over a newer JVM with the same rank.
+      // Same major: keep the first candidate.
       Some((_, current)) if major == *current => {}
       _ => {}
     }
@@ -411,7 +400,6 @@ pub fn safe_content_path(path: &str) -> bool {
     && !path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
 }
 
-/// Free space on the filesystem holding `path`, in megabytes.
 pub fn free_disk_mb(path: &std::path::Path) -> Option<u64> {
   let disks = sysinfo::Disks::new_with_refreshed_list();
   let mut best: Option<(&std::path::Path, u64)> = None;
@@ -470,7 +458,9 @@ pub fn set_game_dir(raw: Option<&str>) -> Result<PathBuf, String> {
 #[serde(rename_all = "camelCase")]
 pub struct ProgressPayload {
   pub message: String,
-  pub percentage: f64,
+  /// Absent on retries: the UI keeps the percentage it already shows.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub percentage: Option<f64>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub received: Option<u64>,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -481,6 +471,57 @@ pub struct ProgressPayload {
 
 pub fn emit_progress(app: &AppHandle, event: &str, payload: ProgressPayload) {
   app.emit(event, payload).ok();
+}
+
+/// Progress of a background install, addressed to one server card.
+#[derive(Clone, Serialize)]
+pub struct PrefetchProgress {
+  pub server: String,
+  pub message: String,
+  pub percentage: f64,
+}
+
+pub fn emit_prefetch(app: &AppHandle, server: &str, message: impl Into<String>, percentage: f64) {
+  app
+    .emit(
+      "prefetch-progress",
+      PrefetchProgress {
+        server: server.to_string(),
+        message: message.into(),
+        percentage,
+      },
+    )
+    .ok();
+}
+
+/// Where stage progress is reported: a plain progress bar event or the card of
+/// the server whose runtime is being installed in the background.
+#[derive(Clone)]
+pub enum Sink {
+  /// A progress bar event (`download-progress`, `pack-progress`).
+  Event(&'static str),
+  /// A background install of one server, shown on its catalog card.
+  Server(String),
+}
+
+impl Sink {
+  /// Reports a stage boundary: no bytes, only a message and a percentage.
+  pub fn emit(&self, app: &AppHandle, message: impl Into<String>, percentage: f64) {
+    match self {
+      Sink::Event(event) => emit_progress(
+        app,
+        event,
+        ProgressPayload {
+          message: message.into(),
+          percentage: Some(percentage),
+          received: None,
+          total: None,
+          bytes_per_second: None,
+        },
+      ),
+      Sink::Server(server) => emit_prefetch(app, server, message, percentage),
+    }
+  }
 }
 
 pub fn verify_sha256(path: &Path, expected: &str) -> bool {
@@ -494,34 +535,47 @@ pub fn verify_sha256(path: &Path, expected: &str) -> bool {
   hex::encode(hasher.finalize()) == expected
 }
 
-/// Throttled progress reporter for a single streamed download.
-/// Maps `received/total` into a percentage window `[from, to]`.
+/// Throttled progress reporter for one streamed download, mapping
+/// `received/total` into the percentage window `[from, to]`.
+///
+/// Shared by reference: a retry closure and a background install can report to
+/// their own sink without copying the reporter.
 pub struct Progress<'a> {
   app: &'a AppHandle,
-  event: &'static str,
+  sink: Sink,
   message: String,
   from: f64,
   to: f64,
+  state: std::sync::Mutex<TickState>,
+}
+
+struct TickState {
   last_emit: Instant,
   last_bytes: u64,
 }
 
 impl<'a> Progress<'a> {
-  pub fn new(app: &'a AppHandle, event: &'static str, message: impl Into<String>, from: f64, to: f64) -> Self {
+  pub fn new(app: &'a AppHandle, sink: Sink, message: impl Into<String>, from: f64, to: f64) -> Self {
     Progress {
       app,
-      event,
+      sink,
       message: message.into(),
       from,
       to,
-      last_emit: Instant::now(),
-      last_bytes: 0,
+      state: std::sync::Mutex::new(TickState {
+        last_emit: Instant::now(),
+        last_bytes: 0,
+      }),
     }
   }
 
-  pub fn tick(&mut self, received: u64, total: Option<u64>, force: bool) {
+  pub fn tick(&self, received: u64, total: Option<u64>, force: bool) {
+    let mut state = match self.state.lock() {
+      Ok(state) => state,
+      Err(poisoned) => poisoned.into_inner(),
+    };
     let now = Instant::now();
-    let dt = now.duration_since(self.last_emit);
+    let dt = now.duration_since(state.last_emit);
     if !force && dt < Duration::from_millis(150) {
       return;
     }
@@ -533,36 +587,42 @@ impl<'a> Progress<'a> {
         self.from + (received as f64 / t as f64) * (self.to - self.from)
       }
     });
-    let bytes_per_second = if dt.as_secs_f64() > 0.0 {
-      Some((received.saturating_sub(self.last_bytes) as f64 / dt.as_secs_f64()) as u64)
-    } else {
-      None
-    };
 
-    emit_progress(
-      self.app,
-      self.event,
-      ProgressPayload {
-        message: self.message.clone(),
-        percentage,
-        received: Some(received),
-        total,
-        bytes_per_second,
-      },
-    );
+    match &self.sink {
+      Sink::Event(event) => {
+        let bytes_per_second = if dt.as_secs_f64() > 0.0 {
+          Some((received.saturating_sub(state.last_bytes) as f64 / dt.as_secs_f64()) as u64)
+        } else {
+          None
+        };
 
-    self.last_emit = now;
-    self.last_bytes = received;
+        emit_progress(
+          self.app,
+          event,
+          ProgressPayload {
+            message: self.message.clone(),
+            percentage: Some(percentage),
+            received: Some(received),
+            total,
+            bytes_per_second,
+          },
+        );
+      }
+      Sink::Server(server) => emit_prefetch(self.app, server, self.message.clone(), percentage),
+    }
+
+    state.last_emit = now;
+    state.last_bytes = received;
   }
 }
 
-/// Downloads `url` into `path`. Writes to a `<name>.part` sibling first, so
-/// cancelation/never leaves a truncated file pretending to be complete.
+/// Downloads `url` into `path` through a `<name>.part` sibling, so a cancel
+/// never leaves a truncated file in place.
 pub async fn download_file(
   url: &str,
   path: &Path,
   job: Job,
-  progress: Option<&mut Progress<'_>>, // ex. `Обновление 2.1 МБ / 9.4 МБ · 43%`
+  progress: Option<&Progress<'_>>,
 ) -> Result<(), String> {
   ensure_not_cancelled(job)?;
   if let Some(parent) = path.parent() {
@@ -602,7 +662,7 @@ async fn download_to(
   url: &str,
   path: &Path,
   job: Job,
-  mut progress: Option<&mut Progress<'_>>,
+  progress: Option<&Progress<'_>>,
 ) -> Result<(), String> {
   ensure_not_cancelled(job)?;
 
@@ -638,7 +698,7 @@ async fn download_to(
     let chunk = item.map_err(|e| e.to_string())?;
     file.write_all(&chunk).map_err(|e| e.to_string())?;
     received += chunk.len() as u64;
-    if let Some(p) = progress.as_deref_mut() {
+    if let Some(p) = progress {
       p.tick(received, total, false);
     }
   }

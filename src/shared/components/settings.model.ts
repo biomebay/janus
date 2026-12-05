@@ -16,7 +16,6 @@ export const $settings = atom(null, "settings").pipe(
     logout: reatomAsync(async (ctx) => {
       await invoke("auth_logout").catch(() => undefined)
 
-      // Clear the stored session, then reload into the auth route.
       clearSession()
       window.history.replaceState({}, "", "/auth")
       window.location.reload()

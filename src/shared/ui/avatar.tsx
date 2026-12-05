@@ -7,11 +7,7 @@ type PlayerAvatarProps = {
   fallbackClass?: string;
 };
 
-/**
- * A player head with a letter fallback. Avatars come from the API redirect
- * (`/avatars/:file` → presigned bucket URL); if the webview blocks or cannot
- * load one, the badge must still look intentional.
- */
+/** Player head with a letter fallback when the API image cannot be loaded. */
 export const PlayerAvatar = (props: PlayerAvatarProps) => {
   const [failed, setFailed] = createSignal(false);
 

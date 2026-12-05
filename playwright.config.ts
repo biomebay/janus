@@ -1,12 +1,8 @@
 import { defineConfig } from '@playwright/test'
 
 /**
- * Layout smoke tests for the launcher UI.
- *
- * The app is a Tauri webview, so the spec stubs the IPC bridge and the API and
- * runs the ordinary Vite dev server in a browser. That is enough to catch the
- * layout regressions the app cannot show in a unit test: a squeezed server
- * list, off-screen window controls or a header that stops being full width.
+ * Layout smoke tests: the spec stubs Tauri IPC and the API, then runs the Vite
+ * dev server in a browser to catch squeezed lists and off-screen controls.
  */
 export default defineConfig({
   testDir: './e2e',

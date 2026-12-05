@@ -49,9 +49,9 @@ function announce(info: UpdateInfo) {
 }
 
 /**
- * Wires the launcher updater into the UI: listens for the startup check and
- * asks once on start (the event may fire before the window is listening).
- * Builds without updater configuration simply get `null` back.
+ * Listens for the startup update check and asks once on start, since the event
+ * may fire before the window is listening. Builds without updater config get
+ * `null`.
  */
 export async function initUpdater() {
   if (listening) return;

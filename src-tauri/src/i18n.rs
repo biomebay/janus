@@ -14,7 +14,6 @@ pub fn is_en() -> bool {
   EN.load(Ordering::Relaxed)
 }
 
-/// Picks the message for the active locale.
 pub fn pick(ru: &'static str, en: &'static str) -> &'static str {
   if is_en() { en } else { ru }
 }

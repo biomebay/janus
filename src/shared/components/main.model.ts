@@ -12,14 +12,15 @@ import { $settings } from "./settings.model"
 /** Rust returns this marker when the player stopped the launch themselves. */
 export const CANCEL_MARKER = "__janus_cancelled__"
 
-/** Last explicitly selected server, restored on the next launcher start. */
+/** Last explicitly selected server, restored across restarts. */
 const REMEMBERED_SERVER_KEY = "server"
 
 export const isCancelled = (error: unknown) => String(error).includes(CANCEL_MARKER)
 
 export type ProgressPayload = {
   message: string,
-  percentage: number,
+  /** Absent on retry messages: keep the percentage the bar already shows. */
+  percentage?: number,
   received?: number,
   total?: number,
   bytesPerSecond?: number,
@@ -82,7 +83,7 @@ export const applyProgress = action((ctx, {
   message, percentage, received, total, bytesPerSecond,
 }: ProgressPayload) => {
   $dwnld.msg(ctx, message)
-  $dwnld.percent(ctx, percentage)
+  if (typeof percentage === "number") $dwnld.percent(ctx, percentage)
   $dwnld.received(ctx, received ?? null)
   $dwnld.total(ctx, total ?? null)
   $dwnld.bytesPerSecond(ctx, bytesPerSecond ?? null)
@@ -107,17 +108,6 @@ export type PrefetchProgressPayload = {
 const PREFETCH_WATCHDOG_MS = 15 * 60_000
 
 let prefetchWatcher: ReturnType<typeof setInterval> | null = null
-let prefetchDebounce: ReturnType<typeof setTimeout> | null = null
-
-/** Selection changes fire fast; only the last one should start an install. */
-function schedulePrefetch(ctx: Ctx, server: string) {
-  if (prefetchDebounce) clearTimeout(prefetchDebounce)
-
-  prefetchDebounce = setTimeout(() => {
-    prefetchDebounce = null
-    $prefetch.start(ctx, server)
-  }, 400)
-}
 
 function stopPrefetchWatcher() {
   if (prefetchWatcher) {
@@ -127,9 +117,8 @@ function stopPrefetchWatcher() {
 }
 
 /**
- * Poll the backend while an install runs. The command reply alone is not
- * enough: a second call returns a "running" snapshot, and a lost reply must
- * not leave the Play button locked.
+ * Poll the backend during an install: a second call returns a running snapshot,
+ * and a lost IPC reply must not leave Play locked.
  */
 function watchPrefetch(ctx: Ctx) {
   if (prefetchWatcher) return
@@ -169,9 +158,8 @@ function watchPrefetch(ctx: Ctx) {
 }
 
 /**
- * Per-server background installs. The Play button is gated by the state of the
- * server it would launch; a failure or watchdog timeout unlocks it so the
- * launch retries and shows the real error.
+ * Per-server background installs; a failure or watchdog timeout unlocks Play so
+ * the launch retries and shows the real error.
  */
 export const $prefetch = atom(null, "prefetch").pipe(
   withAssign((_, name) => ({
@@ -186,8 +174,7 @@ export const $prefetch = atom(null, "prefetch").pipe(
       const states = ctx.get($prefetch.states)
       const current = states[server]
 
-      // A second concurrent prefetch returns an older "still running" snapshot;
-      // never let it downgrade a finished state into an endless spinner.
+      // An older "still running" snapshot must not downgrade a finished state.
       if (current?.ready && !state.ready) return
 
       $prefetch.states(ctx, { ...states, [server]: { ...state, server } })
@@ -223,8 +210,8 @@ export const $prefetch = atom(null, "prefetch").pipe(
     }, `${name}.progress`),
 
     start: reatomAsync(async (ctx, server?: string) => {
-      // Show the pending state on the list item immediately; the Rust command
-      // only reports progress after resolving the server.
+      // Show pending immediately: Rust reports progress only after resolving
+      // the server.
       if (server) {
         const states = ctx.get($prefetch.states)
 
@@ -252,7 +239,6 @@ export const $prefetch = atom(null, "prefetch").pipe(
 
       if (state.running) watchPrefetch(ctx)
 
-      // Bundle labels ("Установить"/"Играть") must reflect the fresh install.
       $content.check(ctx)
       return state
     }, {
@@ -285,8 +271,7 @@ export const startPlay = reatomAsync(async (ctx) => {
     $game.refresh(ctx)
     $content.check(ctx)
 
-    // A successful launch proves the install is healthy; clear a stale
-    // prefetch error badge for this server.
+    // A successful launch clears a stale prefetch error badge for this server.
     const server = ctx.get($playTarget)
     if (server) {
       $prefetch.apply(ctx, { server, minecraft: null, running: false, ready: true, error: null })
@@ -326,8 +311,8 @@ export const $game = atom(null, "game").pipe(
       $game.pid(ctx, pid ?? null)
       return pid ?? null
     }, `${name}.refresh`),
-    // The launcher mirror of the game process: the game outlives the window, so
-    // its state comes from Rust events instead of a watcher in the UI.
+    // Game state comes from Rust events: the game outlives the window, so a
+    // watcher in the UI would miss it.
     listen: action((ctx) => {
       listen<number>("game-started", (event) => {
         $game.pid(ctx, event.payload)
@@ -350,7 +335,6 @@ export const $game = atom(null, "game").pipe(
     }, `${name}.listen`),
     kill: reatomAsync(async (ctx) => {
       await ctx.schedule(() => invoke("kill_game"))
-      // The process may take a moment to disappear.
       for (let i = 0; i < 10; i++) {
         await ctx.schedule(() => new Promise((resolve) => setTimeout(resolve, 500)))
         const pid = await ctx.schedule(() => invoke<number | null>("game_status"))
@@ -362,9 +346,8 @@ export const $game = atom(null, "game").pipe(
 )
 
 export const cancelPlay = reatomAsync(async (ctx) => {
-  // Freeze the progress right away: the backend may still be finishing the
-  // current chunk or cleaning up, and a frozen bar reads as "stopped", while an
-  // advancing one reads as "the button did nothing".
+  // Freeze the bar at once: an advancing bar while stopping reads as a dead
+  // button.
   batch(ctx, () => {
     $dwnld.cancelling(ctx, true)
     $dwnld.msg(ctx, m.toast_download_stopping())
@@ -394,7 +377,7 @@ export type CleanupReport = {
   removed: string[],
 }
 
-/** Disk usage and the catalog-based cleanup of unused runtimes/content. */
+/** Disk usage and catalog-based cleanup of unused runtimes/content. */
 export const $disk = atom(null, "disk").pipe(
   withAssign((_, name) => ({
     usage: reatomAsync(async (ctx) => {
@@ -442,15 +425,13 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
       return status
     }, {
       name: `${name}.fetch`,
-      // A failed status request used to be silent: the list stayed empty with
-      // no explanation and "play" was still enabled.
+      // A failed status request used to leave an empty list with Play enabled.
       onReject: (_ctx, error) => {
         toast.error(String(error))
       },
       onFulfill: (ctx, res) => {
         const current = ctx.get($serverStatus.selected)
 
-        // Keep the player's choice; only fall back when it is gone or offline.
         if (!current || !res.servers[current]?.available) {
           // Restore the last explicit choice across restarts, then the network
           // default, then any online server.
@@ -462,12 +443,6 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
             null
 
           $serverStatus.selected(ctx, next)
-
-          // The catalog default is warmed right after login; only a remembered
-          // non-default choice needs its own background install here.
-          if (next && next !== current && next !== defaultServerOf(res.servers)) {
-            schedulePrefetch(ctx, next)
-          }
         }
 
         $content.check(ctx)
@@ -488,8 +463,6 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
 
             target(ctx, shortName);
             localStorage.setItem(REMEMBERED_SERVER_KEY, shortName);
-            // Warm this server's runtime/content while the player looks around.
-            schedulePrefetch(ctx, shortName);
           }
         }, `${name}.select`)
       }))
@@ -533,7 +506,6 @@ export const $content = atom(null, "content").pipe(
       $content.bundles(ctx, bundles)
       return bundles
     }, `${name}.check`),
-    /** State of the server the Play button will use. */
     state: atom((ctx): BundleState => {
       const target = ctx.spy($playTarget)
       const data = ctx.spy($serverStatus.fetch.dataAtom)
@@ -555,8 +527,8 @@ export const $content = atom(null, "content").pipe(
 )
 
 /**
- * The network default: the server the API marks with `default` (lobby), with
- * a locally derived fallback for an older API or an empty flag.
+ * Network default: the server the API marks with `default` (lobby), with a
+ * local fallback for an older API or an empty flag.
  */
 export const $defaultServer = atom((ctx) => {
   const data = ctx.spy($serverStatus.fetch.dataAtom)
