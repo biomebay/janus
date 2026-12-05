@@ -32,3 +32,4 @@ test-results
 src-tauri/target
 src-tauri/gen
 *.tsbuildinfo
+lines.json
