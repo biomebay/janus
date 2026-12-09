@@ -19,10 +19,10 @@ export type AuthSession = {
   debug?: boolean,
 }
 
+// QR and in-game sign-in are not implemented yet: keep them out of the
+// selector instead of sending users to a placeholder screen.
 const VARIANTS = [
   { title: m.auth_variant_basic(), origin: "basic" },
-  { title: m.auth_variant_qr(), origin: "qr" },
-  { title: m.auth_variant_game(), origin: "game" },
 ] as const
 
 function persistSession(session: AuthSession) {

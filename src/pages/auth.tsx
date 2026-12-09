@@ -115,6 +115,7 @@ const AuthBasicForm = () => {
           <TextFieldInput
             required
             name="nickname"
+            autocomplete="username"
             placeholder={m.auth_nickname()}
           />
         </TextField>
@@ -123,6 +124,7 @@ const AuthBasicForm = () => {
             required
             type="password"
             name="password"
+            autocomplete="current-password"
             placeholder={m.auth_password()}
           />
         </TextField>
@@ -148,6 +150,9 @@ const AuthBasicForm = () => {
 const AuthVariants = () => {
   const ctx = useCtx();
   const currentVariant = useAtomAccessor($authState.variant)
+  const variants = $authState.variants()
+
+  if (variants.length <= 1) return null
 
   return (
     <div class="flex flex-col w-full gap-2 items-center">
@@ -160,7 +165,7 @@ const AuthVariants = () => {
       </div>
       <div class="flex flex-col w-2/3 items-center">
         <div class="grid grid-cols-2 auto-rows-auto w-full gap-2">
-          <For each={$authState.variants()}>
+          <For each={variants}>
             {(variant) => (
               <Show when={variant.origin !== currentVariant()}>
                 <Button onClick={() => $authState.variant.select(ctx, variant.origin)}>

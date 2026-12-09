@@ -1,7 +1,7 @@
 use crate::common::{download_file, get_game_dir, verify_sha256, Progress};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 /// Authenticated manifest with presigned URLs, so the volume bucket stays
@@ -251,6 +251,36 @@ pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCh
   }
 }
 
+/// Swaps a verified staging file into `target` without deleting the previous
+/// pack until the new one is in place.
+fn replace_file(staging: &Path, target: &Path) -> Result<(), String> {
+  if !staging.is_file() {
+    return Err(crate::tr!("Загруженный ресурс-пак не найден", "Downloaded resource pack is missing").to_string());
+  }
+
+  let backup = target.with_extension("bak");
+  let had_target = target.is_file();
+
+  if had_target {
+    let _ = fs::remove_file(&backup);
+    fs::rename(target, &backup).map_err(|e| e.to_string())?;
+  }
+
+  match fs::rename(staging, target) {
+    Ok(()) => {
+      let _ = fs::remove_file(&backup);
+      Ok(())
+    }
+    Err(error) => {
+      if had_target {
+        let _ = fs::rename(&backup, target);
+      }
+      let _ = fs::remove_file(staging);
+      Err(error.to_string())
+    }
+  }
+}
+
 /// Streams the current pack into `resourcepacks/<name>`, verifies the hash,
 /// stores local meta and registers the pack as active.
 #[tauri::command]
@@ -274,21 +304,32 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
   let dir = resources_dir();
   fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
+  // Download beside the target and swap only after the hash matches: a failed
+  // update must leave the previously installed pack intact.
+  let staging = target.with_extension("download");
+  let _ = fs::remove_file(&staging);
   let mut downloaded = false;
 
   for attempt in 1..=crate::retry::ATTEMPTS {
     let progress = Progress::new(&app, crate::common::Sink::Event("pack-progress"), crate::tr!("Загрузка ресурс-пака…", "Downloading the resource pack…"), 0.0, 100.0);
 
-    if let Err(error) = download_file(&remote.url, &target, crate::common::Job::Pack, Some(&progress)).await {
-      if attempt == crate::retry::ATTEMPTS {
-        return Err(error);
-      }
-    } else if crate::common::verify_sha256_async(target.clone(), remote.sha256.clone()).await {
-      downloaded = true;
-      break;
-    }
+    match download_file(&remote.url, &staging, crate::common::Job::Pack, Some(&progress)).await {
+      Ok(()) => {
+        if crate::common::verify_sha256_async(staging.clone(), remote.sha256.clone()).await {
+          replace_file(&staging, &target)?;
+          downloaded = true;
+          break;
+        }
 
-    let _ = fs::remove_file(&target);
+        let _ = fs::remove_file(&staging);
+      }
+      Err(error) => {
+        if attempt == crate::retry::ATTEMPTS {
+          let _ = fs::remove_file(&staging);
+          return Err(error);
+        }
+      }
+    }
 
     if attempt < crate::retry::ATTEMPTS {
       crate::retry::emit_message(&app, format!("{}: {attempt}/{}", crate::tr!("Пак: повтор загрузки", "Pack: retry"), crate::retry::ATTEMPTS));
@@ -323,7 +364,45 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
 
 #[cfg(test)]
 mod tests {
-  use super::{options_line, pack_name};
+  use super::{options_line, pack_name, replace_file};
+  use std::fs;
+  use std::time::{SystemTime, UNIX_EPOCH};
+
+  fn test_dir() -> std::path::PathBuf {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("janus-pack-test-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+  }
+
+  #[test]
+  fn a_failed_replacement_keeps_the_old_pack() {
+    let dir = test_dir();
+    let target = dir.join("server.zip");
+    fs::write(&target, b"old").unwrap();
+
+    assert!(replace_file(&dir.join("missing.download"), &target).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"old");
+
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn a_verified_replacement_swaps_the_pack_and_cleans_the_backup() {
+    let dir = test_dir();
+    let target = dir.join("server.zip");
+    let staging = dir.join("server.download");
+    fs::write(&target, b"old").unwrap();
+    fs::write(&staging, b"new").unwrap();
+
+    replace_file(&staging, &target).unwrap();
+
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert!(!staging.exists());
+    assert!(!target.with_extension("bak").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+  }
 
   #[test]
   fn server_packs_are_named_after_the_server() {

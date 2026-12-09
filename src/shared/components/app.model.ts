@@ -36,6 +36,9 @@ function applyDebugMode(ctx: Ctx, enabled: boolean) {
 
     import("@reatom/logger")
       .then(({ connectLogger }) => {
+        // The switch may have been turned off while the chunk was loading.
+        if (!ctx.get($settings.debug)) return
+
         if (!disconnectLogger) {
           disconnectLogger = connectLogger(ctx)
         }

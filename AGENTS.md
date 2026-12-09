@@ -35,12 +35,14 @@ Launcher work is tracked in Plane (project Biomebay) - read
 - `src/shared/lib/` - `client.ts` (ky instance + offline/401 handling), `cn.ts`,
   `format.ts`, `utils.ts`.
 - `src/shared/const/` - static asset URLs.
-- `src-tauri/src/` - `commands.rs` (launch, content, process), `auth.rs` (login,
+- `src-tauri/src/commands/` - Tauri commands split by domain: `launch`, `install`,
+  `catalog`, `disk`, `prefetch`.
+- `src-tauri/src/` - `auth.rs` (login,
   session, join ticket, game token), `pack.rs` (modpack sync), `mojang.rs`
   (versions, libraries, arguments), `runtime.rs` (per-server client runtimes), `java.rs` (JRE by major),
   `settings.rs` (paths, java, locale),
   `update.rs` (self-update via `tauri-plugin-updater`),
-  `common.rs` (paths, http, hashing, downloads), `diag.rs` (logs), `i18n.rs`.
+  `common/` (cancel, paths, process, http, progress, hashing, downloads), `diag.rs` (logs), `i18n.rs`.
 - `tools/build/` - build and publish toolkit; read `tools/build/AGENT.md` before
   touching it.
 - `standards/plane.md` - Plane conventions for this repo.

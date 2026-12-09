@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { m } from "../../paraglide/messages"
 import { api } from "../lib/client"
+import { formatBytes } from "../lib/format"
 import type { ApiData } from "../api/types"
 import { toast } from "solid-sonner"
 import { $settings } from "./settings.model"
@@ -395,17 +396,13 @@ export const $disk = atom(null, "disk").pipe(
       )
 
       $disk.usage(ctx)
-      toast.success(m.settings_disk_freed({ size: formatMegabytes(report.freed) }))
+      toast.success(m.settings_disk_freed({ size: formatBytes(report.freed) }))
       return report
     }, `${name}.cleanup`).pipe(
       withStatusesAtom(),
     ),
   }))
 )
-
-function formatMegabytes(bytes: number): string {
-  return `${Math.round(bytes / 1024 / 1024)} МБ`
-}
 
 export const $serverStatus = atom(null, "serverStatus").pipe(
   withAssign((_, name) => ({

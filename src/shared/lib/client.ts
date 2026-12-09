@@ -92,11 +92,15 @@ export function api(): Client<paths> {
 /** One-shot reachability probe; returns the failure text or null. */
 export async function probeApi(): Promise<string | null> {
   const base = apiBase()
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
 
   try {
-    await fetch(`${base}/server/status`, { method: "GET" })
+    await fetch(`${base}/server/status`, { method: "GET", signal: controller.signal })
     return null
   } catch (error) {
     return `${base}: ${String(error)}`
+  } finally {
+    clearTimeout(timer)
   }
 }

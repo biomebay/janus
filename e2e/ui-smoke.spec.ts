@@ -163,6 +163,21 @@ test('the auth screen keeps the window controls on top', async ({ page }) => {
   expect((close?.x ?? Infinity) + (close?.width ?? 0)).toBeLessThanOrEqual(VIEWPORT.width)
 })
 
+test('auth exposes only the implemented sign-in method', async ({ page }) => {
+  await seed(page, { session: null, servers: [server()] })
+  await page.goto('/auth')
+
+  const nickname = page.getByPlaceholder('Никнейм')
+  const password = page.getByPlaceholder('Пароль')
+
+  await expect(nickname).toBeVisible()
+  await expect(nickname).toHaveAttribute('autocomplete', 'username')
+  await expect(password).toHaveAttribute('autocomplete', 'current-password')
+  await expect(page.getByText('По QR-коду')).toHaveCount(0)
+  await expect(page.getByText('Через игру')).toHaveCount(0)
+  await expect(page.getByText('А также')).toHaveCount(0)
+})
+
 test('a deep link to /news survives the session restore', async ({ page }) => {
   await seed(page, {
     session: { nickname: 'Steve', expiresAt: '2030', avatar: '' },

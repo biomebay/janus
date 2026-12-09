@@ -115,9 +115,10 @@ pub fn settings_java_set(path: Option<String>) -> Result<String, String> {
 
 /// Stores the UI locale so Rust messages match the frontend.
 #[tauri::command]
-pub fn settings_locale_set(locale: String) -> Result<String, String> {
+pub fn settings_locale_set(app: tauri::AppHandle, locale: String) -> Result<String, String> {
   crate::i18n::set_locale(&locale);
   crate::common::set_locale_setting(&locale)?;
+  crate::rebuild_tray_menu(&app);
   Ok(locale)
 }
 

@@ -15,13 +15,28 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 
-fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+fn tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
   let open = MenuItem::with_id(app, "open", crate::tr!("Открыть Biomebay", "Open Biomebay"), true, None::<&str>)?;
   let kill = MenuItem::with_id(app, "kill-game", crate::tr!("Выйти из игры", "Quit game"), true, None::<&str>)?;
   let quit = MenuItem::with_id(app, "quit", crate::tr!("Выход", "Quit"), true, None::<&str>)?;
-  let menu = Menu::with_items(app, &[&open, &kill, &quit])?;
 
-  TrayIconBuilder::new()
+  Menu::with_items(app, &[&open, &kill, &quit])
+}
+
+/// Rebuild the tray menu after a locale switch; the menu is built once at
+/// startup and keeps the old language otherwise.
+pub(crate) fn rebuild_tray_menu(app: &tauri::AppHandle) {
+  let Ok(menu) = tray_menu(app) else { return };
+
+  if let Some(tray) = app.tray_by_id("main") {
+    let _ = tray.set_menu(Some(menu));
+  }
+}
+
+fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+  let menu = tray_menu(app)?;
+
+  TrayIconBuilder::with_id("main")
     .icon(app.default_window_icon().cloned().ok_or(tauri::Error::AssetNotFound("icon".into()))?)
     .tooltip("Biomebay")
     .menu(&menu)
