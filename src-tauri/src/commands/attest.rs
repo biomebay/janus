@@ -11,7 +11,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -66,6 +66,11 @@ pub(crate) fn stop() {
   }
 }
 
+/// Bounds the handler threads: a stuck local connection must not starve the
+/// signer, and an accidental flood must not spawn unbounded threads.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+const MAX_CONNECTIONS: usize = 8;
+
 fn run(
   listener: TcpListener,
   token: String,
@@ -76,7 +81,21 @@ fn run(
   while !stop.load(Ordering::SeqCst) {
     match listener.accept() {
       Ok((stream, _)) => {
-        let _ = handle_client(stream, &token, &nickname, server.as_deref());
+        if ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+          ACTIVE.fetch_sub(1, Ordering::SeqCst);
+          drop(stream);
+          continue;
+        }
+
+        let token = token.clone();
+        let nickname = nickname.clone();
+        let server = server.clone();
+
+        // One thread per request: a slow client only blocks its own answer.
+        std::thread::spawn(move || {
+          let _ = handle_client(stream, &token, &nickname, server.as_deref());
+          ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        });
       }
       Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
         std::thread::sleep(Duration::from_millis(150));

@@ -218,6 +218,39 @@ pub async fn ensure_device(token: &str) -> Result<DeviceInfo, String> {
   });
   write_device_info(&info)?;
 
+  let (mut status, mut body) = post_enroll(token, &info, &key).await?;
+
+  // A wiped keychain or a revoked device leaves device.json pointing at a
+  // device the API will not accept. Rotate the id and enroll again instead of
+  // bricking the launcher: the replacement waits for approval in the panel.
+  if status == 409 && (body.contains("DEVICE_KEY_MISMATCH") || body.contains("DEVICE_REVOKED")) {
+    crate::diag::info("device: rotating the local id after a key or status mismatch");
+    info.device_id = Uuid::new_v4().to_string();
+    info.status = "pending".to_string();
+    write_device_info(&info)?;
+    (status, body) = post_enroll(token, &info, &key).await?;
+  }
+
+  if status != 200 {
+    return Err(format!("device enroll failed: {status} {body}"));
+  }
+
+  let payload = serde_json::from_str::<ApiEnvelope<DeviceEnrollPayload>>(&body)
+    .map_err(|e| format!("device enroll payload: {e}"))?;
+
+  info.status = payload.data.status;
+  write_device_info(&info)?;
+
+  Ok(info)
+}
+
+/// Posts one enrollment and returns the status and the raw body, so the caller
+/// can react to a key mismatch instead of failing the whole login.
+async fn post_enroll(
+  token: &str,
+  info: &DeviceInfo,
+  key: &SigningKey,
+) -> Result<(u16, String), String> {
   let response = http()?
     .post(format!("{}/auth/devices/enroll", api_base()))
     .bearer_auth(token)
@@ -233,19 +266,10 @@ pub async fn ensure_device(token: &str) -> Result<DeviceInfo, String> {
     .await
     .map_err(|e| format!("device enroll network: {e}"))?;
 
-  if !response.status().is_success() {
-    return Err(format!("device enroll failed: {}", response.status()));
-  }
+  let status = response.status().as_u16();
+  let body = response.text().await.unwrap_or_default();
 
-  let payload = response
-    .json::<ApiEnvelope<DeviceEnrollPayload>>()
-    .await
-    .map_err(|e| format!("device enroll payload: {e}"))?;
-
-  info.status = payload.data.status;
-  write_device_info(&info)?;
-
-  Ok(info)
+  Ok((status, body))
 }
 
 /// Signs a Velocity login challenge. The private key stays in this process; the

@@ -13,13 +13,8 @@ on:
       target:
         description: what to build
         type: choice
-        options: [all, macos, windows]
+        options: [all, windows]
         default: all
-      arch:
-        description: macOS arch
-        type: choice
-        options: [arm64, x64, universal]
-        default: arm64
 
 permissions:
   contents: read
@@ -52,66 +47,6 @@ jobs:
         run: bunx tsc -p tsconfig.tools.json
       - name: Type-check the vite config
         run: bunx tsc -p tsconfig.node.json --noEmit
-
-  macos:
-    needs: [verify]
-    # Set RUNNER_MACOS to a self-hosted label (e.g. [self-hosted, macOS]) to skip hosted minutes.
-    runs-on: ${{ vars.RUNNER_MACOS || 'macos-latest' }}
-    if: ${{ github.event_name == 'push' || github.event.inputs.target == 'all' || github.event.inputs.target == 'macos' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - name: Cache bun
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-      - name: Cache rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-          key: macos-arm64
-
-      - run: bun install --frozen-lockfile
-      - name: Verify the release tree
-        shell: bash
-        run: |
-          dirty=$(git status --porcelain)
-          if [ -n "$dirty" ]; then
-            echo "$dirty"
-            echo "::error::a release must be built from a clean tree"
-            exit 1
-          fi
-      - name: Cargo check
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
-      - name: Build
-        env:
-          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          PUBLIC_API_BASE: ${{ vars.PUBLIC_API_BASE || 'https://api.fasberry.fun' }}
-        run: bun tools/build --target macos --channel "${{ github.event.inputs.channel || 'prod' }}" --arch "${{ github.event.inputs.arch || 'arm64' }}"
-      - name: Publish
-        # Bucket credentials live only here: the build above still runs
-        # `bun install`, vite and cargo. The tree was verified before the
-        # build, so generated output does not block the upload.
-        env:
-          ALLOW_DIRTY_RELEASE: "true"
-          S3_ENDPOINT: ${{ vars.S3_ENDPOINT || 'https://volume.fasberry.fun' }}
-          S3_BUCKET: ${{ vars.S3_BUCKET || 'releases' }}
-          S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
-          S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
-          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL || 'https://api.fasberry.fun/releases' }}
-          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
-        run: bun tools/build --target macos --channel "${{ github.event.inputs.channel || 'prod' }}" --arch "${{ github.event.inputs.arch || 'arm64' }}" --publish-only
 
   windows:
     needs: [verify]
@@ -177,11 +112,10 @@ jobs:
         run: bun tools/build --target windows --channel "${{ github.event.inputs.channel || 'prod' }}" --publish-only
 
   assemble:
-    # Two platform jobs write the channel file in parallel; rebuild it from the
-    # per-platform manifests so neither entry can be lost to a race.
+    # The channel file is rebuilt from the per-platform manifests, so a windows
+    # entry never overwrites another platform by accident.
     runs-on: ubuntu-latest
-    needs: [macos, windows]
-    if: ${{ always() && (needs.macos.result == 'success' || needs.windows.result == 'success') }}
+    needs: [windows]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -205,7 +139,7 @@ jobs:
 
   release:
     runs-on: ubuntu-latest
-    needs: [macos, windows]
+    needs: [windows]
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
