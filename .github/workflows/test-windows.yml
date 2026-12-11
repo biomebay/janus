@@ -1,0 +1,68 @@
+name: test-windows
+
+# Throwaway Windows build for trying the attestation flow on a real machine:
+# no prod release, no tag. It publishes the build to the `dev` channel only, so
+# the installer can be downloaded from the regular releases URL.
+
+on:
+  push:
+    branches: ["ci/windows-test"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: windows-test
+
+      - run: bun install --frozen-lockfile
+        shell: bash
+
+      - name: Build
+        shell: bash
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          PUBLIC_API_BASE: ${{ vars.PUBLIC_API_BASE || 'https://api.fasberry.fun' }}
+        run: bun tools/build --target windows --channel dev
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: biomebay-windows-test
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+          if-no-files-found: error
+
+      - name: Publish to the dev channel
+        shell: bash
+        env:
+          ALLOW_DIRTY_RELEASE: "true"
+          S3_ENDPOINT: ${{ vars.S3_ENDPOINT || 'https://volume.fasberry.fun' }}
+          S3_BUCKET: ${{ vars.S3_BUCKET || 'releases' }}
+          S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
+          S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL || 'https://api.fasberry.fun/releases' }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: bun tools/build --target windows --channel dev --publish-only
