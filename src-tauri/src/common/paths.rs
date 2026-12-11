@@ -4,6 +4,18 @@ use super::no_console;
 
 pub const FOLDER_NAME: &str = ".biomebay";
 
+static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Bundle version from the git tag, recorded once at startup. `CARGO_PKG_VERSION`
+/// is a placeholder in this project, so it only serves as a fallback.
+pub fn version() -> &'static str {
+  VERSION.get().map(String::as_str).unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+pub fn set_version(value: String) {
+  let _ = VERSION.set(value);
+}
+
 
 /// Launcher config directory, independent of the game install location.
 pub fn launcher_dir() -> PathBuf {

@@ -227,7 +227,7 @@ pub async fn ensure_device(token: &str) -> Result<DeviceInfo, String> {
       "name": info.name,
       "platform": "windows",
       "osVersion": std::env::consts::OS,
-      "launcherVersion": env!("CARGO_PKG_VERSION"),
+      "launcherVersion": crate::common::version(),
     }))
     .send()
     .await
