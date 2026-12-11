@@ -1,8 +1,15 @@
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use ed25519_dalek::{Signer, SigningKey};
 use keyring::Entry;
+use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 
 const KEYRING_SERVICE: &str = "janus";
 const KEYRING_ACCOUNT: &str = "session-token";
+const DEVICE_KEY_ACCOUNT: &str = "device-key";
 
 fn entry() -> Result<Entry, String> {
   Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(|e| format!("keyring: {e}"))
@@ -40,6 +47,19 @@ pub struct AuthSession {
   pub avatar: String,
   #[serde(default)]
   pub debug: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+  pub device_id: String,
+  pub name: String,
+  pub status: String,
+}
+
+#[derive(Deserialize)]
+struct DeviceEnrollPayload {
+  status: String,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +137,122 @@ fn http() -> Result<reqwest::Client, String> {
     .map_err(|e| e.to_string())
 }
 
+fn device_entry() -> Result<Entry, String> {
+  Entry::new(KEYRING_SERVICE, DEVICE_KEY_ACCOUNT).map_err(|e| format!("keyring: {e}"))
+}
+
+fn load_device_key() -> Option<String> {
+  device_entry().ok()?.get_password().ok()
+}
+
+fn save_device_key(seed: &str) -> Result<(), String> {
+  device_entry()?
+    .set_password(seed)
+    .map_err(|e| format!("keyring device save: {e}"))
+}
+
+fn device_path() -> PathBuf {
+  crate::common::launcher_dir().join("device.json")
+}
+
+fn read_device_info() -> Option<DeviceInfo> {
+  let raw = std::fs::read_to_string(device_path()).ok()?;
+
+  serde_json::from_str(&raw).ok()
+}
+
+fn write_device_info(info: &DeviceInfo) -> Result<(), String> {
+  let path = device_path();
+
+  if let Some(dir) = path.parent() {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+  }
+
+  let raw = serde_json::to_vec_pretty(info).map_err(|e| e.to_string())?;
+  std::fs::write(&path, raw).map_err(|e| e.to_string())
+}
+
+fn device_name() -> String {
+  std::env::var("COMPUTERNAME")
+    .or_else(|_| std::env::var("HOSTNAME"))
+    .unwrap_or_else(|_| "Windows".to_string())
+}
+
+fn device_public_key(public: &[u8; 32]) -> String {
+  // SubjectPublicKeyInfo prefix for Ed25519, followed by the raw 32-byte key.
+  let mut der = vec![
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+  ];
+  der.extend_from_slice(public);
+
+  STANDARD.encode(der)
+}
+
+fn signing_key(seed: &str) -> Result<SigningKey, String> {
+  let bytes = STANDARD.decode(seed).map_err(|e| format!("device key decode: {e}"))?;
+  let seed: [u8; 32] = bytes
+    .try_into()
+    .map_err(|_| "device key has the wrong length".to_string())?;
+
+  Ok(SigningKey::from_bytes(&seed))
+}
+
+/// Generates and enrolls the launcher device if needed. Failure never blocks a
+/// login: the server can still accept an older ticket until enforcement is on.
+pub async fn ensure_device(token: &str) -> Result<DeviceInfo, String> {
+  let seed = match load_device_key() {
+    Some(seed) => seed,
+    None => {
+      let key = SigningKey::generate(&mut OsRng);
+      let seed = STANDARD.encode(key.to_bytes());
+      save_device_key(&seed)?;
+      seed
+    }
+  };
+
+  let key = signing_key(&seed)?;
+  let mut info = read_device_info().unwrap_or_else(|| DeviceInfo {
+    device_id: Uuid::new_v4().to_string(),
+    name: device_name(),
+    status: "pending".to_string(),
+  });
+  write_device_info(&info)?;
+
+  let response = http()?
+    .post(format!("{}/auth/devices/enroll", api_base()))
+    .bearer_auth(token)
+    .json(&serde_json::json!({
+      "deviceId": info.device_id,
+      "publicKey": device_public_key(&key.verifying_key().to_bytes()),
+      "name": info.name,
+      "platform": "windows",
+      "osVersion": std::env::consts::OS,
+      "launcherVersion": env!("CARGO_PKG_VERSION"),
+    }))
+    .send()
+    .await
+    .map_err(|e| format!("device enroll network: {e}"))?;
+
+  if !response.status().is_success() {
+    return Err(format!("device enroll failed: {}", response.status()));
+  }
+
+  let payload = response
+    .json::<ApiEnvelope<DeviceEnrollPayload>>()
+    .await
+    .map_err(|e| format!("device enroll payload: {e}"))?;
+
+  info.status = payload.data.status;
+  write_device_info(&info)?;
+
+  Ok(info)
+}
+
+#[tauri::command]
+pub fn device_info() -> Option<DeviceInfo> {
+  read_device_info()
+}
+
 #[tauri::command]
 pub async fn auth_login(nickname: String, password: String) -> Result<LoginOutcome, String> {
   let response = http()?
@@ -153,6 +289,7 @@ pub async fn auth_login(nickname: String, password: String) -> Result<LoginOutco
     .map_err(|e| format!("login payload: {e}"))?;
 
   save_token(&payload.token)?;
+  let _ = ensure_device(&payload.token).await;
 
   Ok(LoginOutcome::Session {
     nickname: payload.nickname,
@@ -185,6 +322,7 @@ pub async fn auth_login_2fa(challenge: String, code: String) -> Result<AuthSessi
     .data;
 
   save_token(&payload.token)?;
+  let _ = ensure_device(&payload.token).await;
 
   Ok(AuthSession {
     nickname: payload.nickname,
@@ -222,6 +360,8 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
     .map_err(|e| format!("validate payload: {e}"))?
     .data;
 
+  let _ = ensure_device(&token).await;
+
   Ok(Some(AuthSession {
     nickname: payload.nickname,
     expires_at: payload.expires_at.unwrap_or_default(),
@@ -232,15 +372,49 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
 
 /// One-shot join ticket for the Velocity gate, bound to the account and the
 /// chosen backend. It only lives in memory, the hosts file and the handshake.
-pub async fn request_join_ticket(server: Option<&str>) -> Result<String, String> {
+pub async fn request_join_ticket(server: Option<&str>, nickname: &str) -> Result<String, String> {
   let Some(token) = load_token() else {
     return Err(crate::tr!("Сначала войдите в лаунчер", "Sign in to the launcher first").to_string());
   };
 
+  let mut body = serde_json::json!({ "server": server });
+
+  if let Some(info) = read_device_info() {
+    if info.status == "active" {
+      if let Some(seed) = load_device_key() {
+        if let Ok(key) = signing_key(&seed) {
+          let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+          let mut nonce_bytes = [0u8; 16];
+          OsRng.fill_bytes(&mut nonce_bytes);
+          let nonce = STANDARD.encode(nonce_bytes);
+          let canonical = format!(
+            "ticket-request|{}|{}|{}|{}",
+            nickname.to_lowercase(),
+            info.device_id,
+            timestamp,
+            nonce
+          );
+          let signature = STANDARD.encode(key.sign(canonical.as_bytes()).to_bytes());
+
+          body = serde_json::json!({
+            "server": server,
+            "deviceId": info.device_id,
+            "timestamp": timestamp,
+            "nonce": nonce,
+            "signature": signature,
+          });
+        }
+      }
+    }
+  }
+
   let response = http()?
     .post(format!("{}/launcher/session/ticket", api_base()))
     .bearer_auth(&token)
-    .json(&serde_json::json!({ "server": server }))
+    .json(&body)
     .send()
     .await
     .map_err(|e| format!("{}: {e}", crate::tr!("Сеть недоступна", "Network unavailable")))?;
@@ -256,6 +430,16 @@ pub async fn request_join_ticket(server: Option<&str>) -> Result<String, String>
       if body.contains("SERVER_UNAVAILABLE") {
         return Err(
           crate::tr!("Сервер сейчас закрыт для входа", "This server is closed for joining").to_string(),
+        );
+      }
+
+      if body.contains("DEVICE_") {
+        return Err(
+          crate::tr!(
+            "Устройство лаунчера не подтверждено. Подтвердите его в настройках аккаунта",
+            "This launcher device is not approved. Approve it in the account settings"
+          )
+          .to_string(),
         );
       }
 

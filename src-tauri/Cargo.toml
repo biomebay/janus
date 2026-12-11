@@ -36,6 +36,10 @@ tokio = { version = "1", features = ["time", "macros", "sync"] }
 hex = "0.4"
 walkdir = "2.4"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
 tauri-plugin-shell = "2"
 specta = "1.0.5"
 sysinfo = "0.36.1"

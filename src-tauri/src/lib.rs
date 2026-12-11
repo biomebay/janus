@@ -131,6 +131,7 @@ pub fn run() {
       auth::auth_login_2fa,
       auth::auth_validate,
       auth::auth_logout,
+      auth::device_info,
       commands::play_action,
       commands::prefetch,
       commands::prefetch_status,

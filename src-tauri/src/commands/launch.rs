@@ -792,7 +792,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
   // The proxy only accepts logins that carry a ticket issued to this account,
   // so the launch must not start without one.
-  let ticket = crate::auth::request_join_ticket(server).await?;
+  let ticket = crate::auth::request_join_ticket(server, nickname).await?;
 
   // The game authenticates the session against our Yggdrasil, so the proxy can
   // verify it instead of trusting the nickname.
