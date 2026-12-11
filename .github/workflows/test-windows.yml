@@ -1,8 +1,8 @@
 name: test-windows
 
 # Throwaway Windows build for trying the attestation flow on a real machine:
-# no prod release, no tag. It publishes the build to the `dev` channel only, so
-# the installer can be downloaded from the regular releases URL.
+# no prod release, no tag. The installer lands in the public `static` bucket
+# under `ci/`, so a machine without a GitHub token can download it.
 
 on:
   push:
@@ -46,7 +46,10 @@ jobs:
           PUBLIC_API_BASE: ${{ vars.PUBLIC_API_BASE || 'https://api.fasberry.fun' }}
         run: |
           set -o pipefail
-          bun tools/build --target windows --channel dev 2>&1 | tee build.log
+          # The MSI bundler accepts only numeric pre-release identifiers, and a
+          # branch build has a sha in its version, so pin one for this run.
+          base=$(git describe --tags --abbrev=0 | sed 's/^v//')
+          bun tools/build --target windows --channel dev --version "${base}-${GITHUB_RUN_NUMBER}" 2>&1 | tee build.log
 
       # The runner logs are only visible with a GitHub token, which the build
       # host does not have: stash the log in the public static bucket instead.
@@ -74,14 +77,19 @@ jobs:
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
           if-no-files-found: error
 
-      - name: Publish to the dev channel
+      - name: Publish the installer to the static bucket
         shell: bash
         env:
-          ALLOW_DIRTY_RELEASE: "true"
           S3_ENDPOINT: ${{ vars.S3_ENDPOINT || 'https://volume.fasberry.fun' }}
-          S3_BUCKET: ${{ vars.S3_BUCKET || 'releases' }}
           S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
           S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
-          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL || 'https://api.fasberry.fun/releases' }}
-          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
-        run: bun tools/build --target windows --channel dev --publish-only
+        run: |
+          file=$(ls src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe | head -1)
+          name=$(basename "$file")
+          export FILE="$file" NAME="$name"
+          bun -e '
+            const { S3Client } = await import("bun");
+            const client = new S3Client({ endpoint: process.env.S3_ENDPOINT, bucket: "static", accessKeyId: process.env.S3_ACCESS_KEY, secretAccessKey: process.env.S3_SECRET_KEY });
+            await client.write(`ci/windows-test-${process.env.GITHUB_RUN_ID}/${process.env.NAME}`, await Bun.file(process.env.FILE).arrayBuffer(), { type: "application/octet-stream" });
+            console.log(`https://volume.fasberry.fun/static/ci/windows-test-${process.env.GITHUB_RUN_ID}/${process.env.NAME}`);
+          '
