@@ -71,6 +71,15 @@ pub(crate) fn stop() {
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 const MAX_CONNECTIONS: usize = 8;
 
+/// Releases the concurrency slot on every exit path, including a panic.
+struct ActiveGuard;
+
+impl Drop for ActiveGuard {
+  fn drop(&mut self) {
+    ACTIVE.fetch_sub(1, Ordering::SeqCst);
+  }
+}
+
 fn run(
   listener: TcpListener,
   token: String,
@@ -93,8 +102,8 @@ fn run(
 
         // One thread per request: a slow client only blocks its own answer.
         std::thread::spawn(move || {
+          let _guard = ActiveGuard;
           let _ = handle_client(stream, &token, &nickname, server.as_deref());
-          ACTIVE.fetch_sub(1, Ordering::SeqCst);
         });
       }
       Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {

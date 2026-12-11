@@ -10760,7 +10760,7 @@ export interface operations {
                                  * @default windows-x86_64
                                  * @enum {string}
                                  */
-                                platform: "windows-x86_64" | "darwin-aarch64";
+                                platform: "windows-x86_64";
                                 url: (string | null) | null;
                             }[];
                         };
