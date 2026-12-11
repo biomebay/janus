@@ -314,6 +314,8 @@ fn launch_game(
   ticket: &str,
   authlib: &Path,
   game: &crate::auth::GameSession,
+  attest_url: &str,
+  attest_token: &str,
 ) -> Result<(), String> {
   crate::diag::info("stage: launch");
   crate::common::rotate_log(&game_dir.join("logs").join("game.log"), 20 * 1024 * 1024);
@@ -342,6 +344,8 @@ fn launch_game(
   crate::common::no_console(&mut command);
   command
     .current_dir(game_dir)
+    .env("BIOMEBAY_ATTEST_URL", attest_url)
+    .env("BIOMEBAY_ATTEST_TOKEN", attest_token)
     .arg(format!("-Xmx{ram_mb}m"))
     .arg(format!("-Djava.library.path={}", paths.natives.display()))
     .arg("-Djava.net.preferIPv4Stack=true")
@@ -487,6 +491,7 @@ fn launch_game(
 
   std::thread::spawn(move || {
     let status = child.wait();
+    crate::commands::attest::stop();
 
     match &status {
       Ok(status) if status.success() => crate::diag::info("game exited normally"),
@@ -798,7 +803,9 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   // verify it instead of trusting the nickname.
   let game = crate::auth::request_game_session().await?;
 
-  launch_game(
+  let (attest_url, attest_token) = crate::commands::attest::start(nickname, server)?;
+
+  let result = launch_game(
     app,
     &game_dir,
     &paths,
@@ -812,5 +819,13 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
     &ticket,
     &authlib,
     &game,
-  )
+    &attest_url,
+    &attest_token,
+  );
+
+  if result.is_err() {
+    crate::commands::attest::stop();
+  }
+
+  result
 }

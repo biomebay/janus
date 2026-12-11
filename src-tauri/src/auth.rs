@@ -248,6 +248,23 @@ pub async fn ensure_device(token: &str) -> Result<DeviceInfo, String> {
   Ok(info)
 }
 
+/// Signs a Velocity login challenge. The private key stays in this process; the
+/// game process only receives the signature through the local signer.
+pub(crate) fn sign_attestation(nickname: &str, server: &str, nonce: &str) -> Result<String, String> {
+  let seed = load_device_key().ok_or_else(|| "device key is missing".to_string())?;
+  let info = read_device_info().ok_or_else(|| "device metadata is missing".to_string())?;
+  let key = signing_key(&seed)?;
+  let canonical = format!(
+    "biomebay-attest-v1|{}|{}|{}|{}",
+    nonce,
+    nickname.to_lowercase(),
+    server.to_lowercase(),
+    info.device_id
+  );
+
+  Ok(STANDARD.encode(key.sign(canonical.as_bytes()).to_bytes()))
+}
+
 #[tauri::command]
 pub fn device_info() -> Option<DeviceInfo> {
   read_device_info()

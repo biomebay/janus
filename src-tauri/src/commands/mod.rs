@@ -4,6 +4,7 @@
 //! keeps calling `commands::<name>` and `generate_handler!` keeps resolving
 //! `commands::__cmd__<name>`.
 
+mod attest;
 mod catalog;
 mod disk;
 mod install;
