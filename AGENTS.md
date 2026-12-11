@@ -112,6 +112,7 @@ change in `messages/`, otherwise `tsc` fails on missing `m.*` keys.
 - The `tauri` crate is pinned to `=2.10.3` because `@tauri-apps/api` and the CLI
   must match; do not bump one side alone.
 - macOS and Windows bundles only build on their own OS; there is no cross-building.
+- Public releases are Windows-only (CI builds on `windows-latest`); macOS builds are local/dev only.
 - Release notes and `latest.json` come from the build toolkit - never hand-edit
   files under the artifacts bucket.
 - Launcher downloads resolve through `/launcher/*` from the release manifest; a

@@ -82,6 +82,7 @@ bun tools/build --target windows --publish --channel prod
 ```
 
 - Tauri bundles build only on their own OS: macOS on macOS, Windows on Windows.
+- Public releases are Windows-only (CI builds on `windows-latest`); macOS builds are local/dev only.
 - `--publish` uploads the artifacts, their sha256 sidecars and `latest.json` to
   the releases bucket; prod requires the updater public key and signing key.
 - `--publish-only` uploads what an earlier build left in the bundle directory
