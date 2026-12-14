@@ -18,7 +18,7 @@ const server = (over: Record<string, unknown> = {}) => ({
 })
 
 /** Stubs the Tauri IPC bridge; the real commands are unavailable in a browser. */
-function mockIpc(arg: { session: Session }) {
+function mockIpc(arg: { session: Session; loginOutcome?: unknown; loginError?: string }) {
   const prefetch = { server: null, minecraft: null, running: false, ready: false, error: null }
 
   const internals = {
@@ -35,6 +35,10 @@ function mockIpc(arg: { session: Session }) {
     convertFileSrc: (path: string) => path,
     invoke: async (command: string) => {
       if (command === 'auth_validate') return arg.session
+      if (command === 'auth_login') {
+        if (arg.loginError) throw new Error(arg.loginError)
+        return arg.loginOutcome ?? null
+      }
       if (command === 'game_status') return null
       if (command === 'prefetch_status') return {}
       if (command === 'prefetch') return prefetch
@@ -48,6 +52,8 @@ function mockIpc(arg: { session: Session }) {
     unregisterListener: () => {},
   }
 
+  localStorage.removeItem('deviceStatus')
+
   if (arg.session) {
     localStorage.setItem('isAuthed', '1')
     localStorage.setItem('nickname', arg.session.nickname)
@@ -58,8 +64,13 @@ function mockIpc(arg: { session: Session }) {
   }
 }
 
-async function seed(page: Page, arg: { session: Session; servers: ReturnType<typeof server>[] }) {
-  await page.addInitScript(mockIpc, { session: arg.session })
+async function seed(page: Page, arg: {
+  session: Session
+  servers: ReturnType<typeof server>[]
+  loginOutcome?: unknown
+  loginError?: string
+}) {
+  await page.addInitScript(mockIpc, arg)
 
   const status = {
     data: {
@@ -146,7 +157,7 @@ test('the auth screen keeps the window controls on top', async ({ page }) => {
   await seed(page, { session: null, servers: [server()] })
   await page.goto('/auth')
 
-  await expect(page.getByPlaceholder('Никнейм')).toBeVisible()
+  await expect(page.getByLabel('Никнейм')).toBeVisible()
 
   // Nothing behind the auth gate: no main/news tabs and no settings drawer.
   await expect(page.getByText('Настройки', { exact: true })).toHaveCount(0)
@@ -163,19 +174,59 @@ test('the auth screen keeps the window controls on top', async ({ page }) => {
   expect((close?.x ?? Infinity) + (close?.width ?? 0)).toBeLessThanOrEqual(VIEWPORT.width)
 })
 
-test('auth exposes only the implemented sign-in method', async ({ page }) => {
+test('auth exposes password and the QR slot', async ({ page }) => {
   await seed(page, { session: null, servers: [server()] })
   await page.goto('/auth')
 
-  const nickname = page.getByPlaceholder('Никнейм')
-  const password = page.getByPlaceholder('Пароль')
+  const nickname = page.getByLabel('Никнейм')
+  const password = page.getByLabel('Пароль')
 
   await expect(nickname).toBeVisible()
   await expect(nickname).toHaveAttribute('autocomplete', 'username')
+  await expect(password).toBeVisible()
   await expect(password).toHaveAttribute('autocomplete', 'current-password')
-  await expect(page.getByText('По QR-коду')).toHaveCount(0)
-  await expect(page.getByText('Через игру')).toHaveCount(0)
-  await expect(page.getByText('А также')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Войти по QR-коду' })).toBeVisible()
+  await expect(page.getByText('По паролю')).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Войти по QR-коду' }).click()
+  await expect(page.getByText('Вход по QR-коду', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Назад' }).click()
+  await expect(page.getByLabel('Никнейм')).toBeVisible()
+})
+
+test('the 2FA step replaces the password form and explains backup codes', async ({ page }) => {
+  await seed(page, {
+    session: null,
+    servers: [server()],
+    loginOutcome: { status: 'requires_2fa', challenge: 'challenge-1234567890' },
+  })
+  await page.goto('/auth')
+
+  await page.getByLabel('Никнейм').fill('Player')
+  await page.getByLabel('Пароль').fill('Testpass123')
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+
+  await expect(page.getByText('Введите код из приложения-аутентификатора или резервный код.')).toBeVisible()
+  await expect(page.getByLabel('Код или резервный код')).toBeVisible()
+  await expect(page.getByLabel('Пароль')).toHaveCount(0)
+})
+
+test('rate limit and network errors are shown as localized text', async ({ page }) => {
+  await seed(page, { session: null, servers: [server()], loginError: 'TOO_MANY_REQUESTS' })
+  await page.goto('/auth')
+
+  await page.getByLabel('Никнейм').fill('Player')
+  await page.getByLabel('Пароль').fill('Testpass123')
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  await expect(page.getByText('Слишком много попыток. Попробуйте позже.')).toBeVisible()
+
+  await page.reload()
+  await seed(page, { session: null, servers: [server()], loginError: 'NETWORK' })
+  await page.goto('/auth')
+  await page.getByLabel('Никнейм').fill('Player')
+  await page.getByLabel('Пароль').fill('Testpass123')
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  await expect(page.getByText('Нет связи с сервером. Проверьте интернет и попробуйте снова.')).toBeVisible()
 })
 
 test('a deep link to /news survives the session restore', async ({ page }) => {

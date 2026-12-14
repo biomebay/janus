@@ -47,6 +47,8 @@ pub struct AuthSession {
   pub avatar: String,
   #[serde(default)]
   pub debug: Option<bool>,
+  #[serde(default)]
+  pub device_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +79,7 @@ pub enum LoginOutcome {
     expires_at: String,
     avatar: String,
     debug: Option<bool>,
+    device_status: Option<String>,
   },
   #[serde(rename = "requires_2fa")]
   Requires2fa { challenge: String },
@@ -244,6 +247,13 @@ pub async fn ensure_device(token: &str) -> Result<DeviceInfo, String> {
   Ok(info)
 }
 
+fn device_platform() -> &'static str {
+  match std::env::consts::OS {
+    "macos" => "darwin",
+    other => other,
+  }
+}
+
 /// Posts one enrollment and returns the status and the raw body, so the caller
 /// can react to a key mismatch instead of failing the whole login.
 async fn post_enroll(
@@ -258,8 +268,7 @@ async fn post_enroll(
       "deviceId": info.device_id,
       "publicKey": device_public_key(&key.verifying_key().to_bytes()),
       "name": info.name,
-      "platform": "windows",
-      "osVersion": std::env::consts::OS,
+      "platform": device_platform(),
       "launcherVersion": crate::common::version(),
     }))
     .send()
@@ -301,11 +310,15 @@ pub async fn auth_login(nickname: String, password: String) -> Result<LoginOutco
     .json(&serde_json::json!({ "nickname": nickname, "password": password }))
     .send()
     .await
-    .map_err(|e| format!("network: {e}"))?;
+    .map_err(|e| {
+      crate::diag::info(format!("login network error: {e}"));
+      "NETWORK".to_string()
+    })?;
 
   if !response.status().is_success() {
     return Err(match response.status().as_u16() {
       400 => "PASSWORD_OR_LOGIN_INCORRECT".to_string(),
+      429 => "TOO_MANY_REQUESTS".to_string(),
       status => format!("login failed: {status}"),
     });
   }
@@ -330,13 +343,20 @@ pub async fn auth_login(nickname: String, password: String) -> Result<LoginOutco
     .map_err(|e| format!("login payload: {e}"))?;
 
   save_token(&payload.token)?;
-  let _ = ensure_device(&payload.token).await;
+  let device_status = match ensure_device(&payload.token).await {
+    Ok(info) => Some(info.status),
+    Err(error) => {
+      crate::diag::info(format!("device enroll after login failed: {error}"));
+      None
+    }
+  };
 
   Ok(LoginOutcome::Session {
     nickname: payload.nickname,
     expires_at: payload.expires_at,
     avatar: payload.avatar.unwrap_or_default(),
     debug: payload.debug,
+    device_status,
   })
 }
 
@@ -347,11 +367,15 @@ pub async fn auth_login_2fa(challenge: String, code: String) -> Result<AuthSessi
     .json(&serde_json::json!({ "challenge": challenge, "code": code }))
     .send()
     .await
-    .map_err(|e| format!("network: {e}"))?;
+    .map_err(|e| {
+      crate::diag::info(format!("2fa login network error: {e}"));
+      "NETWORK".to_string()
+    })?;
 
   if !response.status().is_success() {
     return Err(match response.status().as_u16() {
       400 => "TWO_FACTOR_INVALID".to_string(),
+      429 => "TOO_MANY_REQUESTS".to_string(),
       status => format!("login failed: {status}"),
     });
   }
@@ -363,13 +387,16 @@ pub async fn auth_login_2fa(challenge: String, code: String) -> Result<AuthSessi
     .data;
 
   save_token(&payload.token)?;
-  let _ = ensure_device(&payload.token).await;
+  let device_status = ensure_device(&payload.token).await
+    .ok()
+    .map(|info| info.status);
 
   Ok(AuthSession {
     nickname: payload.nickname,
     expires_at: payload.expires_at,
     avatar: payload.avatar.unwrap_or_default(),
     debug: payload.debug,
+    device_status,
   })
 }
 
@@ -384,7 +411,10 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
     .bearer_auth(&token)
     .send()
     .await
-    .map_err(|e| format!("network: {e}"))?;
+    .map_err(|e| {
+      crate::diag::info(format!("validate network error: {e}"));
+      "NETWORK".to_string()
+    })?;
 
   if response.status().as_u16() == 401 {
     let _ = delete_token();
@@ -401,13 +431,16 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
     .map_err(|e| format!("validate payload: {e}"))?
     .data;
 
-  let _ = ensure_device(&token).await;
+  let device_status = ensure_device(&token).await
+    .ok()
+    .map(|info| info.status);
 
   Ok(Some(AuthSession {
     nickname: payload.nickname,
     expires_at: payload.expires_at.unwrap_or_default(),
     avatar: payload.avatar.unwrap_or_default(),
     debug: payload.debug,
+    device_status,
   }))
 }
 
@@ -477,8 +510,8 @@ pub async fn request_join_ticket(server: Option<&str>, nickname: &str) -> Result
       if body.contains("DEVICE_") {
         return Err(
           crate::tr!(
-            "Устройство лаунчера не подтверждено. Подтвердите его в настройках аккаунта",
-            "This launcher device is not approved. Approve it in the account settings"
+            "Устройство лаунчера не подтверждено. Подтвердите его на app.fasberry.fun -> Настройки -> Устройства",
+            "This launcher device is not approved. Approve it at app.fasberry.fun -> Settings -> Devices"
           )
           .to_string(),
         );
@@ -567,7 +600,8 @@ pub async fn request_game_session() -> Result<GameSession, String> {
 }
 
 #[tauri::command]
-pub async fn auth_logout() -> Result<(), String> {  if let Some(token) = load_token() {
+pub async fn auth_logout() -> Result<(), String> {
+  if let Some(token) = load_token() {
     let _ = http()?
       .post(format!("{}/auth/client/logout", api_base()))
       .bearer_auth(&token)

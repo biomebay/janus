@@ -1,5 +1,6 @@
-import { onCleanup, onMount, Show, type ParentComponent } from 'solid-js';
+import { createSignal, onCleanup, onMount, Show, type ParentComponent } from 'solid-js';
 import { listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-shell';
 import { useCtx } from '@reatom/npm-solid-js';
 import {
   applyProgress, $dwnld, $prefetch,
@@ -13,6 +14,26 @@ import { useAtomAccessor } from '../lib/utils';
 import { offline } from '../lib/client';
 import { m } from '../../paraglide/messages';
 
+const DevicePendingBanner = () => {
+  const [pending] = createSignal(localStorage.getItem("deviceStatus") === "pending")
+
+  return (
+    <Show when={pending()}>
+      <div class="relative z-2 mx-4 mt-3 flex items-center justify-between gap-3
+        rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-100">
+        <span>{m.auth_device_pending_hint()}</span>
+        <button
+          type="button"
+          class="shrink-0 rounded-lg bg-white/10 px-3 py-1.5 font-medium duration-150 hover:bg-white/20"
+          onClick={() => open(`${import.meta.env.VITE_APP_URL}/menu`)}
+        >
+          {m.auth_device_pending_open()}
+        </button>
+      </div>
+    </Show>
+  )
+}
+
 export const MainLayout: ParentComponent = (props) => {
   const bgImg = useAtomAccessor($appearance.bgImg);
 
@@ -20,6 +41,7 @@ export const MainLayout: ParentComponent = (props) => {
     <>
       <Background imgUrl={bgImg().url} />
       <AppHeader />
+      <DevicePendingBanner />
       <main class="flex flex-col flex-1 gap-12 py-6
         items-center w-full min-h-0 relative px-4 z-2 overflow-hidden">
         {props.children}

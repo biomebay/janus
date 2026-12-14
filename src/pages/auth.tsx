@@ -1,7 +1,7 @@
 import { Button } from "../shared/ui/button"
-import { TextField, TextFieldInput } from "../shared/ui/text-field"
+import { TextField, TextFieldInput, TextFieldLabel } from "../shared/ui/text-field"
 import { Separator } from "../shared/ui/separator"
-import { For, JSX, Show, Switch, Match } from "solid-js"
+import { JSX, Show, Switch, Match } from "solid-js"
 import { useCtx } from "@reatom/npm-solid-js"
 import { $auth, $authState } from "../shared/components/auth.model"
 import { Message } from "../shared/ui/message"
@@ -22,6 +22,8 @@ interface AuthFormElement extends HTMLFormElement {
 
 type BasicAuthMsg = { value: string, type?: "success" | "error" | "idle" }
 
+const authMessageRole = (msg: BasicAuthMsg) => msg.type === "error" ? "alert" : "status"
+
 const AuthTwoFactorForm = () => {
   const ctx = useCtx();
   const code = useAtomAccessor($authState.twoFactor.code);
@@ -40,29 +42,34 @@ const AuthTwoFactorForm = () => {
   }
 
   return (
-    <form onSubmit={handleSubmit} class="flex flex-col items-center gap-8 w-full">
-      <p class="text-white text-2xl font-semibold leading-6 text-center">
-        {m.auth_2fa_title()}
-      </p>
-      <p class="text-neutral-400 text-sm text-center max-w-2/3">
-        {m.auth_2fa_description()}
-      </p>
-      <TextField class="w-2/3">
+    <form onSubmit={handleSubmit} class="flex flex-col items-center gap-6 w-full">
+      <div class="flex flex-col items-center gap-2 w-2/3">
+        <p class="text-white text-2xl font-semibold leading-6 text-center">
+          {m.auth_2fa_title()}
+        </p>
+        <p class="text-neutral-400 text-sm text-center leading-5">
+          {m.auth_2fa_description()}
+        </p>
+      </div>
+      <TextField class="w-2/3 gap-1.5">
+        <TextFieldLabel class="text-neutral-300">
+          {m.auth_2fa_code()}
+        </TextFieldLabel>
         <TextFieldInput
           required
           autocomplete="one-time-code"
-          placeholder={m.auth_2fa_code()}
+          placeholder={m.auth_2fa_placeholder()}
           value={code()}
           maxLength={20}
           onInput={(e) => $authState.twoFactor.code(ctx, e.currentTarget.value.replace(/[^A-Za-z0-9-]/g, "").toUpperCase().slice(0, 20))}
         />
       </TextField>
-      <div class="flex flex-col w-full gap-2 items-center">
+      <div class="flex flex-col w-full gap-3 items-center">
         <Button
           disabled={pending().isPending || code().length < 6}
           type="submit"
           variant="success"
-          class="w-2/3"
+          class="w-2/3 font-semibold"
         >
           {m.auth_2fa_submit()}
         </Button>
@@ -71,11 +78,13 @@ const AuthTwoFactorForm = () => {
           onClick={back}
           class="text-sm text-neutral-400 hover:text-neutral-50 duration-150"
         >
-          {m.auth_2fa_back()}
+          {m.auth_back()}
         </button>
         <Show when={basicMsg()}>
           {(msg) => (
             <Message
+              class="text-sm text-center"
+              role={authMessageRole(msg() as BasicAuthMsg)}
               title={(msg() as BasicAuthMsg).value}
               variant={(msg() as BasicAuthMsg).type ?? "idle"}
             />
@@ -86,12 +95,8 @@ const AuthTwoFactorForm = () => {
   )
 }
 
-const AuthBasicForm = () => {
+const AuthPasswordForm = () => {
   const ctx = useCtx();
-  const challenge = useAtomAccessor($authState.twoFactor.challenge);
-
-  if (challenge()) return <AuthTwoFactorForm />
-
   const isDisabled = useAtomAccessor($auth.basic.validate.statusesAtom)
   const basicMsg = useAtomAccessor($auth.basic.msg);
 
@@ -106,104 +111,117 @@ const AuthBasicForm = () => {
   }
 
   return (
-    <form onSubmit={handleSubmit} class="flex flex-col items-center gap-8 w-full">
+    <form onSubmit={handleSubmit} class="flex flex-col items-center gap-6 w-full">
       <p class="text-white text-2xl font-semibold leading-6 text-center">
         {m.auth_title()}
       </p>
-      <div class="flex flex-col items-center w-full gap-2">
-        <TextField class="w-2/3">
+      <div class="flex flex-col items-center w-full gap-3">
+        <TextField class="w-2/3 gap-1.5">
+          <TextFieldLabel class="text-neutral-300">
+            {m.auth_nickname()}
+          </TextFieldLabel>
           <TextFieldInput
             required
             name="nickname"
             autocomplete="username"
-            placeholder={m.auth_nickname()}
+            placeholder={m.auth_nickname_placeholder()}
           />
         </TextField>
-        <TextField class="w-2/3">
+        <TextField class="w-2/3 gap-1.5">
+          <TextFieldLabel class="text-neutral-300">
+            {m.auth_password()}
+          </TextFieldLabel>
           <TextFieldInput
             required
             type="password"
             name="password"
             autocomplete="current-password"
-            placeholder={m.auth_password()}
+            placeholder={m.auth_password_placeholder()}
           />
         </TextField>
       </div>
-      <div class="flex flex-col w-full gap-2 items-center">
-        <Button disabled={isDisabled().isPending} type="submit" variant="success" class="w-2/3">
+      <div class="flex flex-col w-full gap-3 items-center">
+        <Button disabled={isDisabled().isPending} type="submit" variant="success" class="w-2/3 font-semibold">
           {m.auth_submit()}
         </Button>
         <Show when={basicMsg()}>
           {(msg) => (
             <Message
+              class="text-sm text-center"
+              role={authMessageRole(msg() as BasicAuthMsg)}
               title={(msg() as BasicAuthMsg).value}
               variant={(msg() as BasicAuthMsg).type ?? "idle"}
             />
           )}
         </Show>
       </div>
+      <div class="flex flex-col w-2/3 gap-3 items-center">
+        <div class="flex items-center w-full gap-3">
+          <Separator class="flex-1" />
+          <span class="shrink-0 text-xs font-medium uppercase tracking-wide text-neutral-500">
+            {m.auth_other_methods()}
+          </span>
+          <Separator class="flex-1" />
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          class="w-full font-medium"
+          onClick={() => $authState.variant.select(ctx, "qr")}
+        >
+          {m.auth_slot_qr()}
+        </Button>
+      </div>
     </form>
   )
 }
 
-
-const AuthVariants = () => {
-  const ctx = useCtx();
-  const currentVariant = useAtomAccessor($authState.variant)
-  const variants = $authState.variants()
-
-  if (variants.length <= 1) return null
+const AuthBasicForm = () => {
+  const challenge = useAtomAccessor($authState.twoFactor.challenge);
 
   return (
-    <div class="flex flex-col w-full gap-2 items-center">
-      <div class="flex items-center justify-between w-2/3 *:w-1/3!">
-        <Separator />
-        <p class="text-neutral-300 text-[14px] w-full text-center leading-5 text-nowrap">
-          {m.auth_also()}
+    <Show when={challenge()} fallback={<AuthPasswordForm />}>
+      <AuthTwoFactorForm />
+    </Show>
+  )
+}
+
+const AuthMethodPlaceholder = (props: {
+  title: string;
+  description: string;
+  children: JSX.Element;
+}) => {
+  const ctx = useCtx();
+
+  return (
+    <div class="flex flex-col items-center gap-6 w-full">
+      <p class="text-white text-2xl font-semibold leading-6 text-center">
+        {props.title}
+      </p>
+      <div class="flex flex-col items-center gap-4 w-2/3">
+        {props.children}
+        <p class="text-neutral-400 text-sm leading-5 text-center">
+          {props.description}
         </p>
-        <Separator />
       </div>
-      <div class="flex flex-col w-2/3 items-center">
-        <div class="grid grid-cols-2 auto-rows-auto w-full gap-2">
-          <For each={variants}>
-            {(variant) => (
-              <Show when={variant.origin !== currentVariant()}>
-                <Button onClick={() => $authState.variant.select(ctx, variant.origin)}>
-                  {variant.title}
-                </Button>
-              </Show>
-            )}
-          </For>
-        </div>
-      </div>
+      <Button
+        type="button"
+        variant="secondary"
+        class="w-2/3 font-medium"
+        onClick={() => $authState.variant.select(ctx, "basic")}
+      >
+        {m.auth_back()}
+      </Button>
     </div>
   )
 }
 
-/* Placeholders: the flows are not implemented yet, no fake data is rendered. */
 const AuthQR = () => (
-  <div class="flex flex-col items-center gap-4 w-full">
-    <div class="w-36 h-36 bg-white/10 border border-dashed border-white/30 rounded-xl flex items-center justify-center">
-      <span class="text-neutral-400 text-[13px]">QR</span>
+  <AuthMethodPlaceholder title={m.auth_qr_title()} description={m.auth_qr_soon()}>
+    <div class="w-36 h-36 bg-white/5 border border-dashed border-white/25 rounded-xl flex items-center justify-center">
+      <span class="text-neutral-500 text-sm font-semibold tracking-widest">QR</span>
     </div>
-    <span class="text-center text-neutral-400 text-[14px] leading-5">
-      {m.auth_qr_soon()}
-    </span>
-  </div>
-)
-
-const AuthGame = () => (
-  <div class="flex flex-col items-center gap-4 w-full">
-    <p class="text-white leading-6 text-center text-lg">
-      {m.auth_game_soon()}
-    </p>
-    <TextField class="w-2/3">
-      <TextFieldInput placeholder={m.auth_code()} disabled />
-    </TextField>
-    <Button class="w-2/3" disabled>
-      {m.auth_send_code()}
-    </Button>
-  </div>
+  </AuthMethodPlaceholder>
 )
 
 export const Auth = () => {
@@ -215,19 +233,15 @@ export const Auth = () => {
       {/* No MainLayout on this route, so the window controls live here. */}
       <AppHeader minimal />
       <div class="relative z-2 flex min-h-0 flex-1 items-center justify-center px-4 py-6">
-        <div class="flex w-[50%] flex-col items-center gap-8 rounded-xl bg-neutral-900 px-4 py-10">
-          <Switch fallback={<div>{m.auth_variant_missing()}</div>}>
+        <div class="flex w-[50%] flex-col items-center gap-8 rounded-xl bg-neutral-900 px-4 py-8">
+          <Switch>
             <Match when={variant() === 'basic'}>
               <AuthBasicForm />
             </Match>
             <Match when={variant() === 'qr'}>
               <AuthQR />
             </Match>
-            <Match when={variant() === 'game'}>
-              <AuthGame />
-            </Match>
           </Switch>
-          <AuthVariants />
         </div>
       </div>
     </div>

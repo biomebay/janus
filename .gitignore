@@ -33,3 +33,6 @@ src-tauri/target
 src-tauri/gen
 *.tsbuildinfo
 lines.json
+
+# Local design concepts
+screenshots

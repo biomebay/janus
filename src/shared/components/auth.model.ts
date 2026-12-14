@@ -5,10 +5,10 @@ import { withReset } from "@reatom/lens"
 import { invoke } from "@tauri-apps/api/core"
 import { m } from "../../paraglide/messages"
 
-type AuthVariant = "basic" | "qr" | "game";
+type AuthVariant = "basic" | "qr";
 
 type LoginOutcome =
-  | { status: "session"; nickname: string; expiresAt: string; avatar?: string; debug?: boolean }
+  | { status: "session"; nickname: string; expiresAt: string; avatar?: string; debug?: boolean; deviceStatus?: string }
   | { status: "requires_2fa"; challenge: string };
 
 export type AuthSession = {
@@ -17,24 +17,33 @@ export type AuthSession = {
   /** Absolute URL of the player head served by the API. */
   avatar?: string,
   debug?: boolean,
+  deviceStatus?: string,
 }
-
-// QR and in-game sign-in are not implemented yet: keep them out of the
-// selector instead of sending users to a placeholder screen.
-const VARIANTS = [
-  { title: m.auth_variant_basic(), origin: "basic" },
-] as const
 
 function persistSession(session: AuthSession) {
   localStorage.setItem("isAuthed", "true")
   localStorage.setItem("nickname", session.nickname)
   localStorage.setItem("avatar", session.avatar ?? "")
+  localStorage.setItem("deviceStatus", session.deviceStatus ?? "")
 }
 
 export function clearSession() {
   localStorage.removeItem("isAuthed")
   localStorage.removeItem("nickname")
   localStorage.removeItem("avatar")
+  localStorage.removeItem("deviceStatus")
+}
+
+const authErrorMessage = (error: unknown) => {
+  const message = String(error)
+
+  if (message.includes("PASSWORD_OR_LOGIN_INCORRECT") || message.includes("NOT_EXISTS")) {
+    return m.auth_bad_credentials()
+  }
+  if (message.includes("TOO_MANY_REQUESTS")) return m.auth_too_many()
+  if (message.includes("NETWORK")) return m.auth_network_error()
+
+  return m.auth_failed({ error: message.replace(/^Error:\s*/, "") })
 }
 
 export const $authState = atom(null, "authState").pipe(
@@ -46,7 +55,6 @@ export const $authState = atom(null, "authState").pipe(
         }, `${name}.select`)
       }))
     ),
-    variants: () => VARIANTS,
     twoFactor: atom(null, `${name}.twoFactor`).pipe(
       withAssign((_, name) => ({
         challenge: atom<string | null>(null, `${name}.challenge`).pipe(withReset()),
@@ -71,7 +79,7 @@ export const $auth = atom(null, "auth").pipe(
 
             if (outcome.status === "requires_2fa") {
               $authState.twoFactor.challenge(ctx, outcome.challenge)
-              $auth.basic.msg(ctx, { value: m.auth_2fa_title(), type: "idle" })
+              $auth.basic.msg(ctx, null)
               return null
             }
 
@@ -80,6 +88,7 @@ export const $auth = atom(null, "auth").pipe(
               expiresAt: outcome.expiresAt,
               avatar: outcome.avatar,
               debug: outcome.debug,
+              deviceStatus: outcome.deviceStatus,
             }
 
             persistSession(session)
@@ -88,11 +97,8 @@ export const $auth = atom(null, "auth").pipe(
 
             return session
           } catch (e) {
-            const message = String(e)
             $auth.basic.msg(ctx, {
-              value: message.includes("PASSWORD_OR_LOGIN_INCORRECT") || message.includes("NOT_EXISTS")
-                ? m.auth_bad_credentials()
-                : m.auth_failed({ error: message }),
+              value: authErrorMessage(e),
               type: "error",
             })
             return null
@@ -125,7 +131,7 @@ export const $auth = atom(null, "auth").pipe(
             $auth.basic.msg(ctx, {
               value: message.includes("TWO_FACTOR_INVALID")
                 ? m.auth_2fa_invalid()
-                : m.auth_failed({ error: message }),
+                : authErrorMessage(e),
               type: "error",
             })
             return null
