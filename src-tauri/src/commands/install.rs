@@ -15,8 +15,7 @@ use tauri::AppHandle;
 const VERSION_INDEX_URL: &str =
   "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
-/// Client-side Yggdrasil agent: it points the game at our auth server and keeps
-/// the session server (the proxy) talking to us instead of Mojang.
+/// Client-side Yggdrasil agent jar (`-javaagent`).
 const AUTHLIB_VERSION: &str = "1.2.8";
 const AUTHLIB_SHA1: &str = "0e0e66d8a4f91a26f33b9c09f5cdffce4a11f0b8";
 const AUTHLIB_URL: &str =
@@ -37,7 +36,6 @@ fn maven_path(name: &str) -> Option<String> {
   Some(format!("{}/{}/{}/{}", group.replace('.', "/"), artifact, version, file))
 }
 
-/// Step 1: version manifest + client jar, resolved from the runtime descriptor.
 pub(super) async fn install_client(
   app: &AppHandle,
   game_dir: &Path,
@@ -51,8 +49,7 @@ pub(super) async fn install_client(
   crate::diag::info("stage: client");
   paths.ensure()?;
 
-  // Fast path: an installed runtime needs no network at all. The client hash
-  // still comes from the stored manifest, so a truncated jar is re-downloaded.
+  // Reuse the stored manifest offline; a truncated jar still fails the hash check.
   if let Ok(manifest) = read_json::<VersionManifest>(&paths.version_json) {
     let artifact = &manifest.downloads.client;
 
@@ -69,8 +66,7 @@ pub(super) async fn install_client(
     }
   }
 
-  // Remember the descriptor next to the installed files: cleanup and support
-  // diagnostics can tell which client a runtime directory belongs to.
+  // Store the descriptor next to the installed files for cleanup and diagnostics.
   let _ = fs::write(
     &paths.meta_json,
     serde_json::to_vec_pretty(&serde_json::json!({ "runtime": runtime })).unwrap_or_default(),
@@ -145,7 +141,6 @@ pub(super) async fn install_client(
   Ok(manifest)
 }
 
-/// Mojang's version index, cached so an offline rerun still resolves.
 fn version_cache_path(game_dir: &Path) -> PathBuf {
   game_dir.join("logs").join("versions.cache.json")
 }
@@ -191,11 +186,7 @@ fn sha1_matches(bytes: &[u8], expected: &str) -> bool {
   hex::encode(Sha1::digest(bytes)) == expected
 }
 
-/// Step 2: loader profile and its dependencies.
-///
-/// Fabric and Quilt expose the same profile shape, so both resolve through
-/// their meta endpoint. Forge/NeoForge need an installer and are rejected with
-/// a clear message instead of silently launching the wrong client.
+/// Loader profile and dependencies; Forge/NeoForge are rejected with a clear error.
 pub(super) async fn install_loader(
   app: &AppHandle,
   game_dir: &Path,
@@ -277,8 +268,6 @@ pub(super) async fn install_loader(
   Ok(Some(profile))
 }
 
-/// `authlib-injector` is a JVM agent, not a library: the game loads it with
-/// `-javaagent` and it rewrites the session server calls to our API.
 pub(super) async fn install_authlib(app: &AppHandle, game_dir: &Path, job: Job) -> Result<PathBuf, String> {
   let relative = format!("libraries/authlib-injector-{AUTHLIB_VERSION}.jar");
   let path = game_dir.join(&relative);
@@ -298,9 +287,7 @@ pub(super) async fn install_authlib(app: &AppHandle, game_dir: &Path, job: Job) 
   Ok(path)
 }
 
-/// Step 3: Mojang libraries plus the native archives for the current OS/arch.
-/// Jars go to the shared maven cache, natives stay inside the runtime because
-/// two client versions can ship different native sets.
+/// Mojang libraries and natives; jars are shared, natives are runtime-local.
 pub(super) async fn install_libraries(
   app: &AppHandle,
   game_dir: &Path,
@@ -339,8 +326,7 @@ pub(super) async fn install_libraries(
   for (index, (url, path, sha1)) in jars.iter().enumerate() {
     ensure_not_cancelled(job)?;
 
-    // An existing jar is only trusted when its hash matches: a truncated
-    // download from an earlier run otherwise stays forever.
+    // Trust an existing jar only when its hash matches.
     if path.exists() {
       if sha1.as_deref().map_or(true, |expected| crate::common::verify_sha1(path, expected)) {
         continue;
@@ -414,13 +400,9 @@ fn extract_natives(archive: &Path, target: &Path) -> Result<(), String> {
 
 const MAX_SKIPPED_ASSETS: usize = 5;
 
-/// Asset objects are tiny and latency-bound, so they are fetched in parallel:
-/// ~3.8k sequential requests to Mojang's CDN take 15+ minutes on a home link.
+/// Asset objects are tiny and latency-bound, so fetch them in parallel.
 const ASSET_CONCURRENCY: usize = 32;
 
-/// Step 5: vanilla assets for the asset index declared in the manifest.
-///
-/// `sink` and `from`/`to` route progress to the launch bar or the prefetch card.
 pub(super) async fn install_assets(
   app: &AppHandle,
   game_dir: &Path,
@@ -443,8 +425,7 @@ pub(super) async fn install_assets(
 
   let index_path = game_dir.join("assets/indexes").join(format!("{}.json", index.id));
 
-  // The index is immutable per version; a cached file with the manifest hash is
-  // reused instead of downloading it on every launch.
+  // Asset index is immutable per version; reuse the cached copy on hash match.
   let cached = index_path.is_file()
     && match index.sha1.as_deref() {
       Some(expected) => {
@@ -481,13 +462,11 @@ pub(super) async fn install_assets(
     );
   };
 
-  // The same index file backs every launch: only missing objects are fetched.
   let mut done = 0usize;
   let mut pending: Vec<String> = Vec::with_capacity(parsed.objects.len());
 
   for object in parsed.objects.values() {
-    // The index comes from Mojang over the network; a malformed hash used to
-    // panic here (panic = abort kills the whole launcher).
+    // Malformed network hashes must not panic: `panic = "abort"` would kill the launcher.
     if !valid_sha1(&object.hash) {
       return Err(format!(
         "{}: {}",
@@ -519,8 +498,7 @@ pub(super) async fn install_assets(
     let prefix = &hash[..2];
     let path = game_dir.join("assets/objects").join(prefix).join(&hash);
 
-    // Mojang's CDN now serves objects as /<prefix>/<full-hash>, while the file
-    // on disk keeps the classic layout /<prefix>/<hash-without-prefix>.
+    // CDN paths use the full hash; disk keeps the classic prefix/hash layout.
     let url = format!("https://resources.download.minecraft.net/{prefix}/{hash}");
     let result = download_verified(app, &url, &path, job, Some(&hash), None).await;
 
@@ -554,9 +532,7 @@ pub(super) async fn install_assets(
   Ok(())
 }
 
-/// Exact classpath of one runtime: only the libraries its manifest and loader
-/// profile name. Walking the whole `libraries/` cache would mix artifacts of
-/// different Minecraft versions and break the older client.
+/// Classpath for one runtime only; never walk the shared `libraries/` cache.
 pub(super) fn build_classpath(
   game_dir: &Path,
   paths: &RuntimePaths,
@@ -611,12 +587,11 @@ pub(super) fn build_classpath(
   )
 }
 
-/// Asset objects are addressed by their sha1, so anything else is a broken index.
 fn valid_sha1(value: &str) -> bool {
   value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Asset index ids become file names (`assets/indexes/<id>.json`).
+/// Asset index ids become file names under `assets/indexes/`.
 fn valid_asset_id(value: &str) -> bool {
   !value.is_empty()
     && value.len() <= 64
@@ -625,7 +600,7 @@ fn valid_asset_id(value: &str) -> bool {
       .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// Serializes installs: a background prefetch and a Play click can overlap.
+/// Serializes installs across prefetch and launch.
 pub(super) fn install_lock() -> &'static tokio::sync::Mutex<()> {
   static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
   LOCK.get_or_init(|| tokio::sync::Mutex::new(()))

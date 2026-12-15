@@ -1,10 +1,4 @@
-//! Local signer for client attestation.
-//!
-//! The Ed25519 key lives in the OS keychain and never enters the game process.
-//! The launcher exposes a loopback socket to the launched game; the client mod
-//! asks it to sign the Velocity login nonce and to mint a fresh join ticket for
-//! the title-screen Play button. The one-time token is passed through the game
-//! environment and checked on every request.
+//! Loopback signer for client attestation; the Ed25519 key stays in the OS keychain.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rand::{rngs::OsRng, RngCore};
@@ -66,12 +60,10 @@ pub(crate) fn stop() {
   }
 }
 
-/// Bounds the handler threads: a stuck local connection must not starve the
-/// signer, and an accidental flood must not spawn unbounded threads.
+/// Bounds handler threads so stuck/flooded loopback clients cannot exhaust the process.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 const MAX_CONNECTIONS: usize = 8;
 
-/// Releases the concurrency slot on every exit path, including a panic.
 struct ActiveGuard;
 
 impl Drop for ActiveGuard {
@@ -100,7 +92,6 @@ fn run(
         let nickname = nickname.clone();
         let server = server.clone();
 
-        // One thread per request: a slow client only blocks its own answer.
         std::thread::spawn(move || {
           let _guard = ActiveGuard;
           let _ = handle_client(stream, &token, &nickname, server.as_deref());

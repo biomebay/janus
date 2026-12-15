@@ -14,12 +14,12 @@ const buttonVariants = tv({
   `,
   variants: {
     variant: {
-      default: "bg-primary text-primary-foreground hover:bg-primary/90",
-      success: "bg-green-600 hover:bg-green-700 rounded-xl",
-      destructive: "bg-red-600 text-destructive-foreground hover:bg-red-700",
-      outline: "border border-input hover:bg-accent hover:text-accent-foreground",
-      secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-      ghost: "hover:bg-accent hover:text-accent-foreground",
+      default: "bg-neutral-800 text-neutral-50 hover:bg-neutral-700",
+      success: "bg-linear-to-br from-green-600/90 via-green-600/80 to-green-600/80 text-neutral-50 font-semibold hover:brightness-110",
+      destructive: "border border-red-500 text-red-500 hover:bg-red-500/10",
+      outline: "border border-neutral-800 bg-transparent text-neutral-50 hover:bg-neutral-800",
+      secondary: "bg-neutral-800 text-neutral-50 hover:bg-neutral-700",
+      ghost: "hover:bg-neutral-800 hover:text-neutral-50",
       link: "text-primary underline-offset-4 hover:underline"
     },
     size: {

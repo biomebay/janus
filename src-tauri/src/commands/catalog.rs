@@ -62,17 +62,14 @@ pub(super) struct ContentFile {
   pub(super) path: String,
   pub(super) hash: String,
   pub(super) url: String,
-  /// Content bundle: omitted and `base` ship always, `server:<id>` only for
-  /// that backend.
+  /// Bundle scope: omitted/base always, `server:<id>` only for that backend.
   #[serde(default)]
   pub(super) bundle: Option<String>,
-  /// Client versions this file may be installed for. Empty = legacy entry,
-  /// which belongs to the old 1.20.4-only manifest.
+  /// Client versions this file applies to; empty means the legacy 1.20.4 manifest.
   #[serde(default, deserialize_with = "string_or_list")]
   pub(super) minecraft: Vec<String>,
 }
 
-/// Accepts `"1.20.4"` and `["1.20.1", "1.20.4"]` for the same field.
 fn string_or_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
   D: serde::Deserializer<'de>,
@@ -90,7 +87,6 @@ where
   })
 }
 
-/// Whether a manifest entry belongs to the launch with `server` selected.
 fn bundle_allowed(bundle: Option<&str>, server: Option<&str>) -> bool {
   match bundle {
     None | Some("") | Some("base") => true,
@@ -101,8 +97,7 @@ fn bundle_allowed(bundle: Option<&str>, server: Option<&str>) -> bool {
   }
 }
 
-/// Files without a `minecraft` list predate multi-version content and were
-/// built for the 1.20.4 client.
+/// Files without `minecraft` predate multi-version content and target 1.20.4.
 fn file_minecraft_allowed(file: &ContentFile, minecraft: &str) -> bool {
   if file.minecraft.is_empty() {
     return minecraft == "1.20.4";
@@ -115,7 +110,6 @@ pub(super) fn content_file_allowed(file: &ContentFile, server: Option<&str>, min
   bundle_allowed(file.bundle.as_deref(), server) && file_minecraft_allowed(file, minecraft)
 }
 
-/// Bundle names to record for a server on one client version, newest first.
 fn content_bundle_names(server: Option<&str>, minecraft: &str) -> Vec<String> {
   let mut names = vec![format!("base:{minecraft}"), "base".to_string()];
 
@@ -137,12 +131,8 @@ pub(super) fn content_bundle_version(
     .find_map(|name| manifest.bundles.get(name).map(|bundle| bundle.version.clone()))
 }
 
-/// Mod jars loaded for one launch.
-///
-/// `content/mods/**` is never scanned by Fabric, so every jar there is added
-/// explicitly. Legacy server jars under `mods/<server>/` are also added by hand;
-/// legacy base jars in `mods/` are auto-loaded by Fabric and must not be passed
-/// twice.
+/// Mod jars for one launch: `content/mods/**` and legacy `mods/<server>/` are explicit;
+/// legacy `mods/` base jars are auto-loaded by Fabric and must not be passed twice.
 pub(super) fn content_mods<'a>(manifest: &'a ContentManifest, server: &str, minecraft: &str) -> Vec<&'a ContentFile> {
   manifest
     .files
@@ -215,7 +205,6 @@ async fn fetch_content_manifest_live(app: &AppHandle, job: Option<Job>) -> Resul
   .await
 }
 
-/// Installed bundle versions from the last successful sync.
 fn content_state_path(game_dir: &Path) -> PathBuf {
   game_dir.join("logs").join("content.state.json")
 }
@@ -273,7 +262,6 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
   Some(FileStamp { size: meta.len(), mtime })
 }
 
-/// Step 4: custom Biomebay content (configs, mods, resource pack descriptor).
 pub(super) async fn sync_content(
   app: &AppHandle,
   game_dir: &Path,
@@ -293,8 +281,7 @@ pub(super) async fn sync_content(
   let files: Vec<ContentFile> = manifest
     .files
     .iter()
-    // Game files (the client jar and Mojang libraries) come from the version
-    // manifest, never from the content bucket.
+    // Client jar and Mojang libraries come from the version manifest, not the content bucket.
     .filter(|file| !file.path.starts_with("libraries/") && file.path != "client.jar")
     .filter(|file| content_file_allowed(file, server, minecraft))
     .filter(|file| {
@@ -348,12 +335,10 @@ pub(super) async fn sync_content(
       continue;
     }
 
-    // Large jars stream their own bytes into the file's share of the range, so
-    // a slow pack download does not look frozen.
+    // Large jars stream their bytes into their progress range.
     let progress = Progress::new(app, sink.clone(), stage.clone(), window_from, window_to);
 
-    // A presigned URL can expire during a long sync: refresh the manifest once
-    // and retry with the fresh link.
+    // Presigned URLs can expire mid-sync: refresh once and retry with the fresh link.
     let mut url = file.url.clone();
     let mut last_error = None;
 
@@ -399,14 +384,11 @@ pub(super) async fn sync_content(
     sink.emit(app, stage, window_to);
   }
 
-  // Everything the selected bundles need must be on disk before the game starts.
   if let Some(missing) = files.iter().find(|file| !game_dir.join(&file.path).is_file()) {
     return Err(format!("{}: {}", crate::tr!("Не установлен файл контента", "Content file is missing"), missing.path));
   }
 
-  // Jars in the auto-scanned `mods/` tree that do not belong to this runtime
-  // and server must disappear: Fabric would load a 1.20.4 mod on a 1.20.1
-  // client. Content outside that tree is version-scoped by its path.
+  // Remove stray jars from auto-scanned `mods/` so Fabric never loads another runtime's mod.
   let known: std::collections::HashSet<&str> = files
     .iter()
     .filter(|file| file.path.starts_with("mods/"))
@@ -438,7 +420,6 @@ pub(super) async fn sync_content(
     }
   }
 
-  // Forget stamps of files that no longer exist.
   state.files.retain(|path, _| game_dir.join(path).is_file());
   write_content_state(game_dir, &state);
 
@@ -501,8 +482,7 @@ pub(super) fn catalog_default(catalog: &Catalog) -> Option<String> {
     .clone()
     .filter(|server| catalog.servers.contains_key(server))
     .or_else(|| {
-      // A default that disappeared must not brick Play: use any listed server,
-      // preferring lobby when the API did not mark one.
+      // Fall back to lobby/any listed server if the default disappeared.
       catalog
         .servers
         .keys()
@@ -523,11 +503,7 @@ pub(super) struct PlayTarget {
   pub(super) client_mod: String,
 }
 
-/// Resolves the server id and its runtime in one catalog read.
-///
-/// `requested = None` means "the network default": that is what a click on Play
-/// right after login sends. The API is the only source of truth; a missing
-/// catalog is an error, not a silent fallback to another client version.
+/// Resolves the server and runtime; `None` means the network default.
 pub(super) async fn resolve_target(
   app: &AppHandle,
   game_dir: &Path,
@@ -544,8 +520,7 @@ pub(super) async fn resolve_target(
   let server = match requested {
     Some(server) if catalog.servers.contains_key(server) => server.to_string(),
     Some(server) => {
-      // The list in the UI can be stale for a moment after a server is
-      // removed; fall back to the default instead of failing the launch.
+      // UI list can lag after a server removal; fall back to the default.
       crate::diag::warn(format!("requested server {server} is not in the catalog, using the default"));
       catalog_default(&catalog).ok_or_else(no_catalog_servers)?
     }
@@ -588,7 +563,6 @@ pub(super) fn servers_state_path(game_dir: &Path) -> PathBuf {
   game_dir.join("logs").join("servers.state.json")
 }
 
-/// What is installed for one server, from the last successful prefetch/launch.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ServerInstall {
@@ -639,17 +613,14 @@ pub(super) fn record_server_install(game_dir: &Path, target: &PlayTarget, manife
   }
 }
 
-/// A required client mod must be on disk **and** built for this runtime's
-/// Minecraft version; otherwise the launch would silently open vanilla, or a
-/// client patched for another version would be loaded.
+/// Required client mod must exist and match this runtime's Minecraft version.
 pub(super) fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest: &ContentManifest) -> Result<(), String> {
   if target.client_mod != "required" {
     return Ok(());
   }
 
   let server_prefix = format!("mods/{}/", target.server);
-  // `client_mod: required` means the Biomebay client mod itself, not just any
-  // base jar: fabric-api on disk must not make the launch look complete.
+  // `client_mod: required` means the Biomebay mod, not any base jar like fabric-api.
   let base_jar = |file: &ContentFile| {
     file.path.starts_with("mods/")
       && file.path.ends_with(".jar")

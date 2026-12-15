@@ -1,9 +1,9 @@
 import { RouteDefinition } from "@solidjs/router";
-import { Main } from "./pages/main";
-import { News } from "./pages/news";
+import { Main } from "./shared/components/main/components/main";
+import { News } from "./shared/components/news/components/news";
 import { Ctx } from "@reatom/core";
-import { Auth } from "./pages/auth";
-import { MainLayout } from "./shared/components/layout";
+import { Auth } from "./shared/components/auth/components/auth";
+import { MainLayout } from "./shared/components/app/components/layout";
 import { m } from "./paraglide/messages"
 
 type SolidLoadArgs = Parameters<Exclude<RouteDefinition['preload'], undefined>>[0];

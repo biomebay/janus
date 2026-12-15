@@ -171,8 +171,7 @@ fn client_mod_gate_requires_a_build_for_the_runtime_version() {
   let error = enforce_client_mod(&game_dir, &target("1.20.1"), &manifest).unwrap_err();
   assert!(error.contains("1.20.1"), "{error}");
 
-  // Another base jar on disk is not the client mod: fabric-api alone must not
-  // make a launch look complete.
+  // fabric-api alone must not satisfy `client_mod: required`.
   std::fs::write(game_dir.join("mods/fabric-api-0.92.1.jar"), b"jar").unwrap();
   let only_api = ContentManifest {
     files: vec![ContentFile {
@@ -228,7 +227,6 @@ fn classpath_contains_only_the_runtime_libraries() {
 
   assert!(classpath.contains(wanted));
   assert!(classpath.contains(&*paths.client.to_string_lossy()));
-  // A jar from another runtime is in the shared cache but must never load.
   assert!(!classpath.contains(stray));
 
   let _ = std::fs::remove_dir_all(&game_dir);
@@ -290,7 +288,6 @@ fn yggdrasil_id_gets_dashes() {
     dash_uuid("b2097671e902320db672bced03ad5e9a"),
     "b2097671-e902-320d-b672-bced03ad5e9a"
   );
-  // Already dashed or malformed input is returned untouched.
   assert_eq!(dash_uuid("not-a-uuid"), "not-a-uuid");
 }
 

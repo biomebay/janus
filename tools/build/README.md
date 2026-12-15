@@ -20,7 +20,7 @@ is reachable the build gets `0.1.0+<sha>` so artifacts are never ambiguous.
 | Target | Where it must run | Output |
 |---|---|---|
 | `macos` | macOS (Tauri bundles cannot be cross-built) | `Biomebay.app` (archived as `.app.tar.gz`) + `.dmg` |
-| `windows` | Windows | NSIS `.exe` + `.msi` |
+| `windows` | Windows | `Biomebay.exe` (NSIS) + `Biomebay.msi` |
 
 `--arch` only affects macOS: `arm64` (default), `x64`, `universal`.
 
@@ -45,7 +45,7 @@ On a tag push CI also creates a GitHub Release with the same notes.
 
 `latest.json` follows the Tauri updater schema. Each platform entry points at
 the artifact the in-app updater downloads (macOS `.app.tar.gz`, Windows
-`-setup.exe`) and carries its minisign `signature`; the dmg/msi stay as manual
+`Biomebay.exe`) and carries its minisign `signature`; the dmg/msi stay as manual
 downloads.
 
 A snapshot per version is written next to the artifacts

@@ -31,8 +31,6 @@ pub fn delete_token() -> Result<(), String> {
   }
 }
 
-/// API origin: the build-time value (`--api`, staging) with an optional runtime
-/// override for debugging. `common::api_base` stays the single source of truth.
 pub fn api_base() -> String {
   std::env::var("API_URL").unwrap_or_else(|_| crate::common::api_base().to_string())
 }
@@ -42,7 +40,6 @@ pub fn api_base() -> String {
 pub struct AuthSession {
   pub nickname: String,
   pub expires_at: String,
-  /// Player head from the skins pipeline; empty when the skin history is cold.
   #[serde(default)]
   pub avatar: String,
   #[serde(default)]
@@ -200,8 +197,7 @@ fn signing_key(seed: &str) -> Result<SigningKey, String> {
   Ok(SigningKey::from_bytes(&seed))
 }
 
-/// Generates and enrolls the launcher device if needed. Failure never blocks a
-/// login: the server can still accept an older ticket until enforcement is on.
+/// Enrolls this launcher device; failure never blocks login.
 pub async fn ensure_device(token: &str) -> Result<DeviceInfo, String> {
   let seed = match load_device_key() {
     Some(seed) => seed,
@@ -223,9 +219,7 @@ pub async fn ensure_device(token: &str) -> Result<DeviceInfo, String> {
 
   let (mut status, mut body) = post_enroll(token, &info, &key).await?;
 
-  // A wiped keychain or a revoked device leaves device.json pointing at a
-  // device the API will not accept. Rotate the id and enroll again instead of
-  // bricking the launcher: the replacement waits for approval in the panel.
+  // Rotate the id when the keychain/device state diverged; the replacement waits for approval.
   if status == 409 && (body.contains("DEVICE_KEY_MISMATCH") || body.contains("DEVICE_REVOKED")) {
     crate::diag::info("device: rotating the local id after a key or status mismatch");
     info.device_id = Uuid::new_v4().to_string();
@@ -254,8 +248,7 @@ fn device_platform() -> &'static str {
   }
 }
 
-/// Posts one enrollment and returns the status and the raw body, so the caller
-/// can react to a key mismatch instead of failing the whole login.
+/// Returns status and raw body so callers can react to key mismatches.
 async fn post_enroll(
   token: &str,
   info: &DeviceInfo,
@@ -281,8 +274,7 @@ async fn post_enroll(
   Ok((status, body))
 }
 
-/// Signs a Velocity login challenge. The private key stays in this process; the
-/// game process only receives the signature through the local signer.
+/// Signs a Velocity challenge; the private key never leaves this process.
 pub(crate) fn sign_attestation(nickname: &str, server: &str, nonce: &str) -> Result<String, String> {
   let seed = load_device_key().ok_or_else(|| "device key is missing".to_string())?;
   let info = read_device_info().ok_or_else(|| "device metadata is missing".to_string())?;
@@ -444,8 +436,7 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
   }))
 }
 
-/// One-shot join ticket for the Velocity gate, bound to the account and the
-/// chosen backend. It only lives in memory, the hosts file and the handshake.
+/// One-shot join ticket for the Velocity gate.
 pub async fn request_join_ticket(server: Option<&str>, nickname: &str) -> Result<String, String> {
   let Some(token) = load_token() else {
     return Err(crate::tr!("Сначала войдите в лаунчер", "Sign in to the launcher first").to_string());
@@ -559,8 +550,7 @@ pub fn dash_uuid(id: &str) -> String {
   )
 }
 
-/// Exchanges the launcher session for a Yggdrasil game token. The token is what
-/// the client uses to join; the proxy validates it through our session server.
+/// Exchanges the launcher session for a Yggdrasil game token.
 pub async fn request_game_session() -> Result<GameSession, String> {
   let Some(token) = load_token() else {
     return Err(crate::tr!("Сначала войдите в лаунчер", "Sign in to the launcher first").to_string());

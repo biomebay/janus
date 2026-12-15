@@ -46,17 +46,25 @@ export async function collectWindows(options: BuildOptions, since: number): Prom
   const bundle = await bundleRoot(options.debug ? "debug" : "release", TRIPLE);
   const artifacts: Artifact[] = [];
 
-  for (const [dir, pattern, kind] of [
-    ["nsis", /\.exe$/, "setup"],
-    ["msi", /\.msi$/, "msi"],
+  for (const [dir, pattern, kind, canonical] of [
+    ["nsis", /\.exe$/, "setup", "Biomebay.exe"],
+    ["msi", /\.msi$/, "msi", "Biomebay.msi"],
   ] as const) {
     const target = path.join(bundle, dir);
-    const files = await fs.readdir(target).catch(() => [] as string[]);
-    const fresh: string[] = [];
+    const files = (await fs.readdir(target).catch(() => [] as string[])).filter((name) => pattern.test(name));
+    const versioned: string[] = [];
 
-    for (const file of files.filter((name) => pattern.test(name))) {
+    for (const file of files) {
+      if (file === canonical) continue;
       const stat = await fs.stat(path.join(target, file)).catch(() => null);
-      if (stat && (file.includes(options.version) || stat.mtimeMs >= since)) fresh.push(file);
+      if (stat && (file.includes(options.version) || stat.mtimeMs >= since)) versioned.push(file);
+    }
+
+    let fresh = versioned;
+
+    if (fresh.length === 0) {
+      const stat = await fs.stat(path.join(target, canonical)).catch(() => null);
+      if (stat && stat.mtimeMs >= since) fresh = [canonical];
     }
 
     if (fresh.length > 1) {
@@ -64,14 +72,32 @@ export async function collectWindows(options: BuildOptions, since: number): Prom
     }
 
     for (const file of fresh) {
+      let filePath = path.join(target, file);
+      let sigPath = `${filePath}.sig`;
+
       // Tauri signs the NSIS installer for the updater (`<setup>.exe.sig`); the
       // msi has no signature and stays a manual download only.
-      const signature = await fs.readFile(path.join(target, `${file}.sig`), "utf8").catch(() => undefined);
+      const signature = await fs.readFile(sigPath, "utf8").catch(() => undefined);
+
+      // Publish a stable, version-free artifact name; the version already lives
+      // in the release URL and latest.json.
+      if (file !== canonical) {
+        const renamed = path.join(target, canonical);
+        await fs.rm(renamed, { force: true }).catch(() => undefined);
+        await fs.rename(filePath, renamed);
+        filePath = renamed;
+        if (signature !== undefined) {
+          const renamedSig = `${renamed}.sig`;
+          await fs.rm(renamedSig, { force: true }).catch(() => undefined);
+          await fs.rename(sigPath, renamedSig).catch(() => undefined);
+          sigPath = renamedSig;
+        }
+      }
 
       artifacts.push({
         platform: "windows-x86_64",
-        path: path.join(target, file),
-        fileName: file,
+        path: filePath,
+        fileName: canonical,
         kind,
         signature: signature?.trim(),
       });

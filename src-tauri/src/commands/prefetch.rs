@@ -48,16 +48,11 @@ pub fn prefetch_status() -> std::collections::HashMap<String, PrefetchState> {
   prefetch_states()
 }
 
-/// Stops a background prefetch without touching a running launch.
 #[tauri::command]
 pub fn cancel_prefetch() {
   Job::Prefetch.request();
 }
 
-/// Installs one server's client, content and pack in the background.
-///
-/// `server = None` means the catalog default, which is what the launcher warms
-/// right after login.
 #[tauri::command]
 pub async fn prefetch(app: AppHandle, server: Option<String>) -> Result<PrefetchState, String> {
   let game_dir = get_game_dir();
@@ -72,7 +67,7 @@ pub async fn prefetch(app: AppHandle, server: Option<String>) -> Result<Prefetch
     }
   }
 
-  // A previous prefetch may have left its flag set.
+  // Clear a stale cancel flag left by a previous prefetch.
   Job::Prefetch.reset();
 
   set_prefetch(
@@ -115,8 +110,7 @@ pub async fn prefetch(app: AppHandle, server: Option<String>) -> Result<Prefetch
     }
   }
 
-  // The state, including the error, is the reply: the UI needs the server id
-  // to show the failure on the right list item.
+  // Return the state (including errors) so the UI can show it on the right server.
   Ok(state)
 }
 
@@ -145,8 +139,6 @@ async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) 
   crate::java::ensure_jre(app, game_dir, target.runtime.java_major, 35.0, 52.0, job, &sink).await?;
   ensure_not_cancelled(job)?;
 
-  // Content 52-68 and assets 68-90: the two heavy stages report their own
-  // progress, so the card no longer sits on one number for the whole install.
   let content = sync_content(app, game_dir, Some(&target.server), &target.runtime.minecraft, job, &sink, 52.0, 68.0).await?;
   install_assets(app, game_dir, &manifest, job, &sink, 68.0, 90.0).await?;
   enforce_client_mod(game_dir, target, &content)?;

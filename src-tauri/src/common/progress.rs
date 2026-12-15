@@ -6,7 +6,6 @@ use tauri::{AppHandle, Emitter};
 #[serde(rename_all = "camelCase")]
 pub struct ProgressPayload {
   pub message: String,
-  /// Absent on retries: the UI keeps the percentage it already shows.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub percentage: Option<f64>,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -21,7 +20,6 @@ pub fn emit_progress(app: &AppHandle, event: &str, payload: ProgressPayload) {
   app.emit(event, payload).ok();
 }
 
-/// Progress of a background install, addressed to one server card.
 #[derive(Clone, Serialize)]
 pub struct PrefetchProgress {
   pub server: String,
@@ -42,18 +40,14 @@ pub fn emit_prefetch(app: &AppHandle, server: &str, message: impl Into<String>, 
     .ok();
 }
 
-/// Where stage progress is reported: a plain progress bar event or the card of
-/// the server whose runtime is being installed in the background.
+/// Progress goes either to a plain bar event or a background-install server card.
 #[derive(Clone)]
 pub enum Sink {
-  /// A progress bar event (`download-progress`, `pack-progress`).
   Event(&'static str),
-  /// A background install of one server, shown on its catalog card.
   Server(String),
 }
 
 impl Sink {
-  /// Reports a stage boundary: no bytes, only a message and a percentage.
   pub fn emit(&self, app: &AppHandle, message: impl Into<String>, percentage: f64) {
     match self {
       Sink::Event(event) => emit_progress(

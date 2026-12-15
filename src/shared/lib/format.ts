@@ -9,7 +9,7 @@ export const formatBytes = (bytes?: number | null) => {
 };
 
 export const formatEta = (seconds?: number | null) => {
-  if (seconds == null || !isFinite(seconds) || seconds <= 0) return null;
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
   const s = Math.ceil(seconds);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };

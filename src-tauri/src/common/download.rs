@@ -37,8 +37,7 @@ pub async fn download_file(
 
   match &result {
     Ok(()) => {
-      // Windows cannot rename over an existing file, so the old copy is dropped
-      // only now: a failed download must never destroy the working one.
+      // Windows cannot rename over an existing file; drop the old copy only after success.
       if path.exists() {
         let _ = fs::remove_file(path);
       }
@@ -66,7 +65,6 @@ async fn download_to(
 ) -> Result<(), String> {
   ensure_not_cancelled(job)?;
 
-  // The request itself can hang on a dead CDN, so it races the cancel too.
   let response = tokio::select! {
     response = http_get(url) => response?,
     _ = cancel_signal(job) => return Err(cancelled_error()),
@@ -108,8 +106,7 @@ async fn download_to(
   Ok(())
 }
 
-/// Hashing a multi-gigabyte jar on the async runtime stalls every other command,
-/// so the pipelines await the blocking pool instead.
+/// Runs hashing on the blocking pool so multi-GB jars do not stall async commands.
 pub async fn verify_sha256_async(path: PathBuf, expected: String) -> bool {
   tauri::async_runtime::spawn_blocking(move || verify_sha256(&path, &expected))
     .await

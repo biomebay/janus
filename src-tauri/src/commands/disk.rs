@@ -13,7 +13,6 @@ use tauri::AppHandle;
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentOverview {
-  /// Bundle name -> ready | outdated | missing, from the last successful sync.
   bundles: std::collections::HashMap<String, String>,
 }
 
@@ -90,14 +89,10 @@ pub struct CleanupReport {
   removed: Vec<String>,
 }
 
-/// Recently played servers keep their runtime even after leaving the catalog,
-/// so a temporary removal does not force a full reinstall. The window and the
-/// number of retained servers are bounded.
+/// Recently played servers keep their runtime briefly after leaving the catalog.
 const RECENT_SERVER_KEEP: usize = 3;
 const RECENT_SERVER_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
-/// Up to `RECENT_SERVER_KEEP` servers used within the retention window, newest
-/// first. Read from the same state file the prefetch/launch path writes.
 fn recent_installs(game_dir: &Path) -> Vec<(String, ServerInstall)> {
   let state = fs::read_to_string(servers_state_path(game_dir))
     .ok()
@@ -125,10 +120,7 @@ fn recent_installs(game_dir: &Path) -> Vec<(String, ServerInstall)> {
   recent
 }
 
-/// Removes runtimes, mods, packs and JREs that no catalog server uses.
-///
-/// `keep` are servers the player still has selected; their runtime is never
-/// deleted even when the catalog dropped the entry a moment ago.
+/// Removes unused content; `keep` doubles as protected selected servers.
 #[tauri::command]
 pub async fn cleanup_content(app: AppHandle, keep: Vec<String>) -> Result<CleanupReport, String> {
   let game_dir = get_game_dir();
@@ -158,8 +150,6 @@ pub async fn cleanup_content(app: AppHandle, keep: Vec<String>) -> Result<Cleanu
     }
   }
 
-  // Servers played recently but already dropped from the catalog stay for a
-  // bounded time; otherwise a temporary catalog change forces a reinstall.
   for (server, install) in recent_installs(&game_dir) {
     keep_servers.insert(server);
 

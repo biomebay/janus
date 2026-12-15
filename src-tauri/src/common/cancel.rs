@@ -1,8 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// One cancellable pipeline: a launch, a prefetch or a pack update. Each flow
-/// owns its flag, so stopping one cannot abort another.
+/// Each cancellable job owns a flag so stopping one cannot abort another.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Job {
   Play,
@@ -27,8 +26,7 @@ impl Job {
     self.flag().store(true, Ordering::Relaxed);
   }
 
-  /// Clears the flag for a job that must not inherit an earlier stop (a pack
-  /// update started after the player quit the game, for example).
+  /// Clears a stale flag so a new job does not inherit an earlier stop.
   pub fn reset(self) {
     self.flag().store(false, Ordering::Relaxed);
   }
@@ -38,8 +36,7 @@ impl Job {
   }
 }
 
-/// Sentinel error the UI recognizes as "the player pressed stop". It carries no
-/// message on purpose: a cancel is not a failure and must not be toasted.
+/// Sentinel error for a player cancel; not a failure and must not be toasted.
 pub const CANCELLED: &str = "__janus_cancelled__";
 
 pub fn cancelled_error() -> String {
@@ -54,8 +51,7 @@ pub fn ensure_not_cancelled(job: Job) -> Result<(), String> {
   }
 }
 
-/// Resolves once the job was stopped. Polling keeps a stalled socket, a slow
-/// extraction or a retry backoff from outliving the cancel.
+/// Resolves once the job is stopped, even during a stalled socket or backoff.
 pub async fn cancel_signal(job: Job) {
   while !job.cancelled() {
     tokio::time::sleep(Duration::from_millis(100)).await;

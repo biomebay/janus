@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js"
 import createClient, { type Client } from "openapi-fetch"
 import type { paths } from "../gen/schema"
-import { clearSession } from "../components/auth.model"
+import { clearSession, redirectToAuth } from "../components/auth/models/auth.model"
 
 /** Network reachability, shown as a banner by the layout. */
 export const [offline, setOffline] = createSignal(!navigator.onLine)
@@ -13,11 +13,7 @@ const TIMEOUT_MS = 5000
 
 function forceAuth() {
   clearSession()
-
-  if (window.location.pathname !== "/auth") {
-    window.history.replaceState({}, "", "/auth")
-    window.location.reload()
-  }
+  redirectToAuth()
 }
 
 /** Base resolved at runtime (Rust `api_base`) when the bundle has no VITE_API_URL. */

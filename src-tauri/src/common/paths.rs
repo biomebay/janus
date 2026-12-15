@@ -6,8 +6,7 @@ pub const FOLDER_NAME: &str = ".biomebay";
 
 static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Bundle version from the git tag, recorded once at startup. `CARGO_PKG_VERSION`
-/// is a placeholder in this project, so it only serves as a fallback.
+/// Bundle version from the git tag; `CARGO_PKG_VERSION` is only a fallback.
 pub fn version() -> &'static str {
   VERSION.get().map(String::as_str).unwrap_or(env!("CARGO_PKG_VERSION"))
 }
@@ -17,7 +16,6 @@ pub fn set_version(value: String) {
 }
 
 
-/// Launcher config directory, independent of the game install location.
 pub fn launcher_dir() -> PathBuf {
   directories::BaseDirs::new()
     .map(|base| base.config_dir().join(FOLDER_NAME))
@@ -67,7 +65,6 @@ fn expand_home(raw: &str) -> PathBuf {
   PathBuf::from(raw)
 }
 
-/// Game install directory: configured, or the launcher directory by default.
 pub fn get_game_dir() -> PathBuf {
   read_launcher_config()
     .game_dir
@@ -121,7 +118,6 @@ fn java_candidates() -> Vec<PathBuf> {
   candidates
 }
 
-/// Configured JRE, or the first usable one found on the machine.
 pub fn resolve_java() -> String {
   if let Some(configured) = read_launcher_config().java_path {
     if !configured.trim().is_empty() {
@@ -144,8 +140,7 @@ pub fn resolve_java() -> String {
     .unwrap_or_else(|| "java".to_string())
 }
 
-/// Best installed Java for `required`: an exact major first, then the oldest
-/// newer one. A newer JVM runs an older Minecraft; an older one never does.
+/// Exact Java major first, then the oldest newer one.
 pub fn java_for_major(required: u32) -> Option<(PathBuf, u32)> {
   let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -170,7 +165,6 @@ pub fn java_for_major(required: u32) -> Option<(PathBuf, u32)> {
     match &best {
       None => best = Some((path, major)),
       Some((_, current)) if major < *current => best = Some((path, major)),
-      // Same major: keep the first candidate.
       Some((_, current)) if major == *current => {}
       _ => {}
     }
@@ -187,7 +181,6 @@ pub fn java_for_major(required: u32) -> Option<(PathBuf, u32)> {
   best
 }
 
-/// Major version reported by `java -version`, if the binary answers at all.
 pub fn java_major(path: &Path) -> Option<u32> {
   let mut command = std::process::Command::new(path);
   no_console(&mut command);
@@ -198,7 +191,6 @@ pub fn java_major(path: &Path) -> Option<u32> {
   parse_java_major(&text)
 }
 
-/// `openjdk version "1.8.0_402"` -> 8, `"21.0.1"` -> 21.
 fn parse_java_major(text: &str) -> Option<u32> {
   let line = text.lines().next()?;
   let quoted = line.split('"').nth(1)?;
@@ -213,7 +205,6 @@ fn parse_java_major(text: &str) -> Option<u32> {
   }
 }
 
-/// Locale saved by the UI; Russian is the default.
 pub fn locale_setting() -> String {
   read_launcher_config().locale.unwrap_or_else(|| "ru".to_string())
 }
@@ -224,7 +215,6 @@ pub fn set_locale_setting(code: &str) -> Result<(), String> {
   write_launcher_config(&config)
 }
 
-/// Stores the JRE override. Empty path resets to auto-detection.
 pub fn set_java_path(raw: Option<&str>) -> Result<String, String> {
   let mut config = read_launcher_config();
 
@@ -246,7 +236,6 @@ pub fn set_java_path(raw: Option<&str>) -> Result<String, String> {
   }
 }
 
-/// Rejects manifest paths that could escape the game directory.
 pub fn safe_content_path(path: &str) -> bool {
   !path.is_empty()
     && !path.starts_with('/')
@@ -274,7 +263,6 @@ pub fn free_disk_mb(path: &std::path::Path) -> Option<u64> {
   best.map(|(_, bytes)| bytes / 1024 / 1024)
 }
 
-/// Keeps a single previous copy when a log grows past `max_bytes`.
 pub fn rotate_log(path: &std::path::Path, max_bytes: u64) {
   let Ok(meta) = std::fs::metadata(path) else { return };
 
@@ -287,7 +275,6 @@ pub fn rotate_log(path: &std::path::Path, max_bytes: u64) {
   let _ = std::fs::rename(path, backup);
 }
 
-/// Stores the game directory override. Empty path resets to the default.
 pub fn set_game_dir(raw: Option<&str>) -> Result<PathBuf, String> {
   let mut config = read_launcher_config();
 

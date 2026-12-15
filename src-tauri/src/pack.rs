@@ -4,17 +4,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
-/// Authenticated manifest with presigned URLs, so the volume bucket stays
-/// private. It follows the API origin the build points at.
+/// API-hosted manifest with presigned URLs; the bucket stays private.
 pub(crate) fn content_manifest_url() -> String {
   format!("{}/static/manifest", crate::auth::api_base())
 }
 
 const PACK_PREFIX: &str = "resourcepacks/";
-/// Pack used when a server ships no own pack.
 const BASE_PACK: &str = "generated.zip";
-// 1.20.x expects a JSON array of strings here; the object form is 1.21+ only and
-// makes vanilla fail with "Expected a string but was BEGIN_OBJECT".
+// 1.20.x requires a JSON string array; the object form is 1.21+ only.
 fn options_line(name: &str) -> String {
   format!(r#"resourcePacks:["file/{name}"]"#)
 }
@@ -64,7 +61,7 @@ fn resources_dir() -> PathBuf {
   get_game_dir().join("resourcepacks")
 }
 
-/// Per-server packs are named `<server>.zip`; the base pack keeps its old name.
+/// Per-server packs are `<server>.zip`; the base pack keeps its old name.
 fn pack_name(server: Option<&str>) -> String {
   match server {
     Some(id) if !id.is_empty() => format!("{id}.zip"),
@@ -108,8 +105,6 @@ async fn fetch_manifest(app: &AppHandle) -> Result<Manifest, String> {
   .await
 }
 
-/// Picks the selected server's pack, falling back to the base one.
-/// Returns the file name to install plus its remote meta.
 async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(String, PackMeta), String> {
   let manifest = fetch_manifest(app).await?;
 
@@ -138,8 +133,7 @@ async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(S
 
   let name = entry.path.trim_start_matches(PACK_PREFIX).to_string();
 
-  // The manifest decides the file name; it must stay a single file directly in
-  // resourcepacks/ and never climb out of the game directory.
+  // The manifest name must stay a single file directly under resourcepacks/.
   if !crate::common::safe_content_path(&name) || name.contains('/') {
     return Err(crate::tr!("Некорректное имя ресурс-пака", "Invalid resource pack name").to_string());
   }
@@ -158,8 +152,7 @@ async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(S
   ))
 }
 
-/// Guarantees the installed pack is registered as active in the game's
-/// `options.txt` (vanilla picks it up on the next launch, no mod needed).
+/// Registers the installed pack in `options.txt`.
 pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
   let dir = resources_dir();
   let preferred = pack_name(server);
@@ -169,7 +162,6 @@ pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
   } else if dir.join(BASE_PACK).is_file() {
     BASE_PACK.to_string()
   } else {
-    // Nothing installed yet: leave options.txt alone.
     return Ok(());
   };
 
@@ -195,14 +187,11 @@ pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
   fs::write(&options_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())
 }
 
-/// The content sync installs `resourcepacks/<name>` with hash verification but
-/// does not know the pack version. Record the same meta `pack_update` writes, so
-/// `pack_check` does not report a freshly synced pack as outdated.
+/// Records pack meta after content sync so `pack_check` does not report it outdated.
 pub async fn adopt_synced_pack(app: &AppHandle, server: Option<&str>) -> Result<(), String> {
   let (name, remote) = resolve_remote_meta(app, server).await?;
   let target = resources_dir().join(&name);
 
-  // Adopt only what is actually on disk and matches the manifest.
   if !target.is_file() || !verify_sha256(&target, &remote.sha256) {
     return Ok(());
   }
@@ -251,8 +240,7 @@ pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCh
   }
 }
 
-/// Swaps a verified staging file into `target` without deleting the previous
-/// pack until the new one is in place.
+/// Swaps a verified staging file into place, keeping the old pack until then.
 fn replace_file(staging: &Path, target: &Path) -> Result<(), String> {
   if !staging.is_file() {
     return Err(crate::tr!("Загруженный ресурс-пак не найден", "Downloaded resource pack is missing").to_string());
@@ -281,20 +269,16 @@ fn replace_file(staging: &Path, target: &Path) -> Result<(), String> {
   }
 }
 
-/// Streams the current pack into `resourcepacks/<name>`, verifies the hash,
-/// stores local meta and registers the pack as active.
 #[tauri::command]
 pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackMeta, String> {
-  // A pack update is its own job: an earlier launch or prefetch stop must not
-  // leak into it.
+  // Pack update has its own cancel flag and must not inherit an earlier stop.
   crate::common::Job::Pack.reset();
 
   let server = server
     .map(|value| value.trim().to_ascii_lowercase())
     .filter(|value| crate::commands::valid_server_id(value));
 
-  // Replacing the file under a running client is unsafe (Windows locks it and
-  // the game keeps the old pack until restart anyway).
+  // Replacing a pack under a running client is unsafe on Windows.
   if crate::commands::running_pid().is_some() {
     return Err(crate::tr!("Закройте игру, чтобы обновить ресурс-пак", "Close the game to update the resource pack").into());
   }
@@ -304,8 +288,7 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
   let dir = resources_dir();
   fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-  // Download beside the target and swap only after the hash matches: a failed
-  // update must leave the previously installed pack intact.
+  // Download beside the target and swap only after the hash matches.
   let staging = target.with_extension("download");
   let _ = fs::remove_file(&staging);
   let mut downloaded = false;

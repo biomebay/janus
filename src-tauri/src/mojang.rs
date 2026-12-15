@@ -75,7 +75,6 @@ pub struct AssetObject {
   pub hash: String,
 }
 
-/// Mojang `os.name` value for the current platform.
 pub fn os_name() -> &'static str {
   if cfg!(target_os = "windows") {
     "windows"
@@ -86,7 +85,6 @@ pub fn os_name() -> &'static str {
   }
 }
 
-/// Mojang `os.arch` value for the current platform.
 pub fn os_arch() -> &'static str {
   match std::env::consts::ARCH {
     "aarch64" => "arm64",
@@ -135,7 +133,6 @@ fn classifier_key(library: &Library) -> Option<&String> {
   library.natives.get(os_name())
 }
 
-/// Native archive for this OS/arch, if the library ships one.
 pub fn native_artifact(library: &Library) -> Option<&Artifact> {
   let key = classifier_key(library)?;
   let resolved = key.replace("${arch}", if os_arch() == "arm64" { "arm64" } else { "32" });

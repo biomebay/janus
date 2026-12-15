@@ -49,8 +49,7 @@ pub fn error(message: impl AsRef<str>) {
   write("ERROR", message.as_ref());
 }
 
-/// Formats a reqwest error with its whole source chain — otherwise it is just
-/// "error sending request" with no clue about DNS/TLS/connect.
+/// Includes the source chain so DNS/TLS/connect errors are visible.
 pub fn describe_reqwest(url: &str, error: &reqwest::Error) -> String {
   let mut parts = vec![format!("url={url}")];
 

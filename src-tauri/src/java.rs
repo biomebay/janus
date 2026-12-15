@@ -1,9 +1,4 @@
-//! Per-runtime Java management.
-//!
-//! A Minecraft version needs a JVM at least as new as its Java major (1.19 on
-//! 17, 1.20.4 on 21). An installed newer JVM is reused; only when nothing is
-//! new enough does the launcher download a Temurin JRE for that major into
-//! `<game_dir>/java/jre<major>`.
+//! Per-runtime Java management; JREs are cached under `<game_dir>/java/jre<major>`.
 
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -13,8 +8,7 @@ use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 const ADOPTIUM_API: &str = "https://api.adoptium.net/v3/assets/latest";
-/// Self-hosted JREs win over the Adoptium CDN: it is slow for some players,
-/// while the content bucket already serves every other download.
+/// Prefer self-hosted JREs over the slow Adoptium CDN.
 fn jre_index_url() -> String {
   format!("{}/static/resourcepack/java/index.json", crate::common::volume_base())
 }
@@ -44,7 +38,6 @@ struct HostedJre {
   name: Option<String>,
 }
 
-/// `{ "21": { "macos-aarch64": { "url": "...", "sha256": "..." } } }`
 type HostedIndex = HashMap<String, HashMap<String, HostedJre>>;
 
 fn host_key() -> String {
@@ -84,7 +77,6 @@ fn binary_name() -> &'static str {
   if cfg!(windows) { "java.exe" } else { "java" }
 }
 
-/// `<game_dir>/java/jre<major>`.
 fn managed_root(game_dir: &Path, major: u32) -> PathBuf {
   game_dir.join("java").join(format!("jre{major}"))
 }
@@ -104,10 +96,6 @@ pub fn installed(game_dir: &Path, major: u32) -> Option<PathBuf> {
   binary.is_file().then_some(binary)
 }
 
-/// JVM for exactly `major`: installed or system, otherwise download Temurin.
-///
-/// `from`/`to` are the download-progress range so a prefetch and a Play install
-/// keep their own bars consistent.
 pub async fn ensure_jre(
   app: &AppHandle,
   game_dir: &Path,
@@ -257,8 +245,6 @@ async fn install_archive(
   Ok(binary)
 }
 
-/// The archive holds one top-level directory (`jdk-21…/`); the JRE root is that
-/// directory's content, not the wrapper.
 fn single_directory(staging: &Path) -> PathBuf {
   let Ok(entries) = fs::read_dir(staging) else {
     return staging.to_path_buf();
@@ -284,8 +270,7 @@ fn extract_zip(archive: &Path, target: &Path) -> Result<(), String> {
       continue;
     }
 
-    // `enclosed_name` rejects absolute paths and `..`; dropping its first
-    // component removes the single top-level directory of the archive.
+    // `enclosed_name` rejects absolute paths and `..`.
     let Some(enclosed) = entry.enclosed_name() else {
       continue;
     };

@@ -5,9 +5,9 @@ import { render, Show } from 'solid-js/web';
 import { createCtx, Ctx } from "@reatom/core"
 import { reatomContext, useAtom } from '@reatom/npm-solid-js'
 import { Router } from "@solidjs/router";
-import { Wrapper } from './shared/components/layout';
+import { Wrapper } from './shared/components/app/components/layout';
 import { Component, ParentComponent } from 'solid-js';
-import { $appState, $globalState, $app } from './shared/components/app.model';
+import { $appState, $globalState, $app } from './shared/components/app/models/app.model';
 import { LoaderSpin } from './shared/ui/loader';
 import { Toaster } from './shared/ui/sonner';
 import { invoke } from '@tauri-apps/api/core';
@@ -15,7 +15,8 @@ import { toast } from 'solid-sonner';
 import { probeApi, setApiBase } from './shared/lib/client';
 import { m } from './paraglide/messages';
 import { getLocale } from './paraglide/runtime';
-import { initUpdater } from './shared/components/update.model';
+import { initUpdater } from './shared/components/update/models/update.model';
+import { hasStoredSession } from './shared/components/auth/models/auth.model';
 
 const ReatomWrapper: ParentComponent<{ ctx: Ctx }> = (props) => 
   <reatomContext.Provider value={props.ctx}>{props.children}</reatomContext.Provider>
@@ -51,7 +52,7 @@ async function start() {
 
   // Decide the entry route before the first render: the loader is shown until
   // the session check finishes, so nothing flashes behind it.
-  if (!localStorage.getItem("isAuthed")) {
+  if (!hasStoredSession()) {
     window.history.replaceState({}, "", "/auth")
   }
 

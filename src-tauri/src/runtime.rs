@@ -1,9 +1,4 @@
-//! Per-server Minecraft client runtime.
-//!
-//! The catalog (API) declares which client a backend needs. Everything the
-//! launcher installs for that client is keyed by the runtime descriptor, not by
-//! the server id: two servers on the same Minecraft version share one runtime,
-//! while assets and libraries stay in shared content-addressed caches.
+//! Per-server Minecraft runtime descriptor; assets and libraries are shared.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -28,9 +23,7 @@ fn default_java() -> u32 {
   21
 }
 
-/// Minecraft ids, loader names and versions become directory names, so they are
-/// restricted to a safe charset. The catalog is remote data and must never be
-/// able to escape the runtime directory.
+/// Restricted charset: remote catalog values become directory names.
 fn valid_token(value: &str, max: usize) -> bool {
   !value.is_empty()
     && value.len() <= max
@@ -77,7 +70,6 @@ impl RuntimeDescriptor {
     Ok(RuntimeDescriptor { minecraft, loader, loader_version, java_major: self.java_major })
   }
 
-  /// Directory name: `1.20.4-fabric-0.16.14-java21`.
   pub fn key(&self) -> String {
     let loader = match &self.loader_version {
       Some(version) => format!("{}-{version}", self.loader),
@@ -92,8 +84,6 @@ impl RuntimeDescriptor {
   }
 }
 
-/// Directories of one installed client. `assets` and `libraries` are shared
-/// between runtimes; everything else is runtime-local.
 #[derive(Debug, Clone)]
 pub struct RuntimePaths {
   pub root: PathBuf,
@@ -124,7 +114,6 @@ impl RuntimePaths {
   }
 }
 
-/// Loader profile from its meta endpoint (Fabric/Quilt share this shape).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoaderProfile {
   #[serde(rename = "mainClass")]
@@ -140,7 +129,6 @@ pub struct LoaderLibrary {
   pub url: Option<String>,
 }
 
-/// Mojang `version_manifest_v2.json`: ids point at per-version documents.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionIndex {
   pub versions: Vec<VersionIndexEntry>,

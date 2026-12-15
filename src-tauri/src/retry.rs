@@ -21,8 +21,7 @@ pub fn emit(app: &AppHandle, message: impl Into<String>, percentage: f64) {
     .ok();
 }
 
-/// Message without a percentage: a retry is not a new stage, so the bar keeps
-/// the last real value instead of dropping back to zero.
+/// Retries keep the last percentage instead of resetting the bar.
 pub fn emit_message(app: &AppHandle, message: impl Into<String>) {
   app
     .emit(
@@ -42,7 +41,6 @@ fn backoff(attempt: u32) -> Duration {
   Duration::from_millis(400 * 2u64.pow(attempt.saturating_sub(1).min(4)))
 }
 
-/// Retries `f` with exponential backoff, reporting every retry to the UI.
 pub async fn with_retry<'a, T, E, F>(
   app: &AppHandle,
   label: &str,
@@ -62,8 +60,7 @@ where
         last = Some(error);
         if attempt < ATTEMPTS {
           emit_message(app, format!("{label}: {} {attempt}/{ATTEMPTS}", crate::tr!("повтор", "retry")));
-          // A backoff is a pause: the player pressing stop during it must not
-          // wait for the remaining attempts.
+          // Cancel must interrupt a backoff instead of waiting for remaining attempts.
           match job {
             Some(job) => tokio::select! {
               _ = tokio::time::sleep(backoff(attempt)) => {}
@@ -79,7 +76,6 @@ where
   Err(last.expect("ATTEMPTS is at least 1"))
 }
 
-/// Downloads a file and verifies its sha1, re-downloading on mismatch or I/O error.
 pub async fn download_verified(
   app: &AppHandle,
   url: &str,

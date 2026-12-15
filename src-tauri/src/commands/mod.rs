@@ -1,8 +1,4 @@
-//! Tauri command surface: launch, content, install and maintenance.
-//!
-//! The commands live in submodules and are re-exported here, so `lib.rs`
-//! keeps calling `commands::<name>` and `generate_handler!` keeps resolving
-//! `commands::__cmd__<name>`.
+//! Tauri command surface re-exported for `lib.rs` handler registration.
 
 mod attest;
 mod catalog;
@@ -28,8 +24,6 @@ pub use prefetch::{
 };
 pub(crate) use launch::{running_pid, valid_server_id};
 
-/// API origin baked into this build; the UI uses it when the bundle was built
-/// without `VITE_API_URL` (or to report where its requests actually go).
 #[tauri::command]
 pub fn api_base() -> &'static str {
   crate::common::api_base()

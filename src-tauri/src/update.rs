@@ -1,14 +1,9 @@
-//! Launcher self-update through `tauri-plugin-updater`.
-//!
-//! `tools/build` bakes the endpoint and public key into the binary, so the
-//! launcher reads `<api>/releases/<channel>/latest.json` directly and never
-//! talks to the bucket.
+//! Launcher self-update via `tauri-plugin-updater`; manifest comes from the API.
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
 
-/// Payload of the `update-available` event and of the `check_update` command.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
@@ -17,7 +12,6 @@ pub struct UpdateInfo {
   pub notes: String,
 }
 
-/// Update checks only make sense when the build carries an endpoint and a key.
 fn updater_enabled() -> bool {
   crate::common::UPDATER_ENABLED
 }
@@ -42,8 +36,7 @@ pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> 
   check_inner(&app).await
 }
 
-/// Downloads, verifies and installs the pending update. Returns the installed
-/// version; the UI decides when to restart (a running game must not be killed).
+/// Installs the pending update; the UI decides when to restart.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<String, String> {
   if !updater_enabled() {
@@ -72,7 +65,6 @@ pub fn restart_launcher(app: AppHandle) {
   app.restart();
 }
 
-/// Background check at startup: the UI shows a toast when an update exists.
 pub fn spawn_startup_check(app: AppHandle) {
   if cfg!(debug_assertions) || !updater_enabled() {
     return;
@@ -91,8 +83,7 @@ pub fn spawn_startup_check(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-  /// Tauri deserializes the plugin section on startup and a missing section used
-  /// to abort the app: `pubkey` has no serde default, so `null` did not parse.
+  /// Missing updater config used to abort startup; `pubkey` has no serde default.
   #[test]
   fn the_shipped_updater_section_parses() {
     let section = serde_json::json!({ "pubkey": "", "endpoints": [] });
@@ -104,7 +95,6 @@ mod tests {
 
   #[test]
   fn a_missing_section_does_not_parse() {
-    // Documents why `tauri.conf.json` always carries `plugins.updater`.
     assert!(serde_json::from_value::<tauri_plugin_updater::Config>(serde_json::Value::Null).is_err());
   }
 }

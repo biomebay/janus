@@ -1,7 +1,4 @@
-//! Tiny message catalog for the strings Rust hands to the UI.
-//!
-//! The frontend (paraglide) is the source of truth for the active locale: it
-//! calls `settings_locale_set` on start and stores the value in config.json.
+//! Rust-side message catalog; the frontend sets the locale via `settings_locale_set`.
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static EN: AtomicBool = AtomicBool::new(false);

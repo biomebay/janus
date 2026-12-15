@@ -10,9 +10,9 @@
 
 ---
 
-## Biomebay Launcher
+## Biomebay
 
-Welcome to the Biomebay Launcher, the desktop client for the Biomebay Minecraft
+Welcome to Biomebay, the desktop client for the Biomebay Minecraft
 platform. A Tauri 2 shell around a Solid UI, with the Rust side owning
 authentication, downloads, pack sync and the game process.
 
@@ -50,11 +50,11 @@ authentication, downloads, pack sync and the game process.
 
 | Path | Contents |
 | --- | --- |
-| `src/pages` | route screens: main, news, auth |
-| `src/shared/components` | feature components and their Reatom models |
+| `src/shared/components/<domain>` | feature components (`components/*.tsx`) and Reatom models (`models/*.model.ts`): app, auth, main, news, pack, settings, appearance, update |
 | `src/shared/ui` | primitives: button, drawer, slider, text field |
 | `src-tauri/src` | `commands`, `auth`, `pack`, `runtime`, `java`, `mojang`, `update` |
 | `tools/build` | build and publish toolkit |
+| `agent-docs` | agent reference notes linked from `AGENTS.md` |
 | `e2e` | Playwright layout smoke tests |
 
 ## Development
@@ -64,6 +64,7 @@ bun install
 bun run dev                      # vite on :1420
 bun tauri dev                    # desktop app with hot reload
 bun run type-check               # paraglide + tsc
+bun run gen:openapi              # regenerate the used API schema paths
 bun run test:ui                  # layout smoke (IPC and API mocked)
 bunx playwright install chromium # once, before the first smoke run
 bun run build                    # production bundle
@@ -81,19 +82,8 @@ bun tools/build --target macos --dry-run
 bun tools/build --target windows --publish --channel prod
 ```
 
-- Tauri bundles build only on their own OS: macOS on macOS, Windows on Windows.
-- Public releases are Windows-only (CI builds on `windows-latest`); macOS builds are local/dev only.
-- `--publish` uploads the artifacts, their sha256 sidecars and `latest.json` to
-  the releases bucket; prod requires the updater public key and signing key.
-- `--publish-only` uploads what an earlier build left in the bundle directory
-  (artifacts of this version, at most six hours old), so the build itself never
-  sees the bucket credentials.
-- Publishing refuses a dirty tree, `--version` without a matching tag, and an
-  unsigned prod release; dev builds are numbered `X.Y.Z-dev.<sha>`.
-- `.github/workflows/build.yml` runs both platforms on a `v*` tag (prod) or by
-  manual dispatch (dev by default), and creates the GitHub Release. A `verify`
-  job type-checks the app and the build tools before anything is compiled, and
-  tag runs are never cancelled mid-upload.
+Bundles build only on their own OS; public releases are Windows-only. See
+`tools/build/README.md` for channels, signing, publishing and CI details.
 
 ## Links
 

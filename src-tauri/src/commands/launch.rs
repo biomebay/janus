@@ -19,12 +19,9 @@ use std::process::Stdio;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// Per-server virtual host in front of the proxy: Velocity `forced-hosts` maps
-/// `<id>.play.fasberry.fun` to a backend; the launcher only teaches the game JVM
-/// to resolve it (see `prepare_server_hosts`).
+/// Per-server virtual host in front of the proxy.
 const SERVER_SUFFIX: &str = ".play.fasberry.fun";
-/// Proxy address the game is routed to. Staging builds point it at the LAN
-/// proxy (`PROXY_HOST`), prod keeps the public name.
+/// Proxy hostname; staging builds override `PROXY_HOST`.
 fn proxy_host() -> &'static str {
   if crate::common::PROXY_HOST_OVERRIDE.is_empty() {
     "play.fasberry.fun"
@@ -33,30 +30,31 @@ fn proxy_host() -> &'static str {
   }
 }
 
-/// Free memory the launcher may hand to the JVM, in megabytes.
-fn available_ram_mb() -> Option<u64> {
+fn memory_mb() -> Option<(u64, u64)> {
   let mut system = sysinfo::System::new();
   system.refresh_memory();
 
-  let bytes = system.available_memory();
-  (bytes > 0).then_some(bytes / 1024 / 1024)
+  let total = system.total_memory() / 1024 / 1024;
+  let available = system.available_memory() / 1024 / 1024;
+  (total > 0).then_some((available, total))
 }
 
-/// Keeps `-Xmx` below what the machine can actually commit: a big heap on a
-/// busy desktop makes the JVM die with "paging file is too small".
+/// Caps `-Xmx` by available RAM and 75% of total to avoid paging/out-of-memory deaths.
 fn clamp_ram(ram_mb: u32) -> u32 {
   const RESERVE_MB: u64 = 1024;
   const FLOOR_MB: u64 = 2048;
 
-  let Some(available) = available_ram_mb() else {
+  let Some((available, total)) = memory_mb() else {
     return ram_mb;
   };
 
-  let limit = available.saturating_sub(RESERVE_MB).max(FLOOR_MB) as u32;
+  let available_limit = available.saturating_sub(RESERVE_MB).max(FLOOR_MB);
+  let total_limit = (total * 3 / 4).max(FLOOR_MB);
+  let limit = available_limit.min(total_limit) as u32;
 
   if ram_mb > limit {
     crate::diag::info(format!(
-      "ram clamped: requested {ram_mb} MB, available {available} MB, using {limit} MB"
+      "ram clamped: requested {ram_mb} MB, available {available} MB, total {total} MB, using {limit} MB"
     ));
     limit
   } else {
@@ -64,8 +62,7 @@ fn clamp_ram(ram_mb: u32) -> u32 {
   }
 }
 
-/// Reads the tail of the game log and returns a user-facing reason when the JVM
-/// died on something actionable (out of memory is by far the most common).
+/// Maps common JVM startup failures from the game log to a user-facing message.
 fn detect_launch_failure(log_path: &Path, from: u64) -> Option<String> {
   let raw = fs::read(log_path).ok()?;
   let start = usize::try_from(from).unwrap_or(0).min(raw.len());
@@ -88,8 +85,8 @@ fn detect_launch_failure(log_path: &Path, from: u64) -> Option<String> {
   {
     return Some(
       crate::tr!(
-        "Игре нужна Java 17 или новее. Укажите подходящий JDK в настройках лаунчера.",
-        "The game needs Java 17 or newer. Set a matching JDK in the launcher settings.",
+        "Игре нужна другая версия Java. Перезапустите игру: лаунчер подберёт подходящую Java автоматически.",
+        "The game needs a different Java version. Restart the game: the launcher will pick a matching Java automatically.",
       )
       .into(),
     );
@@ -119,8 +116,7 @@ struct PidRecord {
   started_at: Option<String>,
 }
 
-/// Birth time of a live process, or `None` once it is gone. One refresh covers
-/// both liveness and the PID-reuse guard; `game_status` is polled.
+/// Process start token used to detect PID reuse.
 fn process_start_token(pid: u32) -> Option<String> {
   let mut system = sysinfo::System::new();
 
@@ -138,8 +134,7 @@ fn pid_alive(pid: u32) -> bool {
   process_start_token(pid).is_some()
 }
 
-/// Removes the pid file only when it still points at `pid`: a finished game
-/// must not wipe the record of a newer instance.
+/// Removes the pid file only when it still points at `pid`.
 fn clear_pid_file(pid: u32) {
   let game_dir = get_game_dir();
 
@@ -155,7 +150,6 @@ fn read_pid_record(game_dir: &Path) -> Option<PidRecord> {
     return Some(record);
   }
 
-  // Legacy format: a bare pid.
   raw.trim().parse::<u32>().ok().map(|pid| PidRecord { pid, started_at: None })
 }
 
@@ -196,12 +190,12 @@ pub fn game_status() -> Option<u32> {
 
 #[tauri::command]
 pub fn kill_game(app: AppHandle) -> Result<(), String> {
-  // A launch may still be downloading/installing: cancel it as well, otherwise
-  // the game starts right after the player pressed "Выйти из игры".
+  // Also cancel an in-flight install so the game does not start after "Exit".
   Job::Play.request();
 
   let Some(pid) = running_pid() else {
     let _ = app.emit("game-exited", 0u32);
+    crate::rebuild_tray_menu(&app);
     return Ok(());
   };
 
@@ -229,17 +223,16 @@ pub fn kill_game(app: AppHandle) -> Result<(), String> {
       std::thread::sleep(std::time::Duration::from_millis(300));
     }
 
-    // Already gone: the UI must stop showing "Выйти из игры" even if it is
-    // hidden in the tray, where timers are throttled.
+    // Hidden tray windows throttle timers, so update the UI immediately.
     clear_pid_file(pid);
     let _ = app.emit("game-exited", pid);
+    crate::rebuild_tray_menu(&app);
   });
 
   Ok(())
 }
 
-/// Guards the whole download-and-launch pipeline, released when `play_action`
-/// returns (after that the game is tracked by the pid file).
+/// Holds the launch lock until `play_action` returns; the pid file takes over after.
 static LAUNCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct LaunchGuard;
@@ -273,16 +266,13 @@ pub async fn cancel_play() -> Result<(), String> {
   Ok(())
 }
 
-/// Whether `play_action` is still installing/launching. The webview can reload
-/// independently of the Rust process, so the UI asks instead of guessing.
+/// Whether `play_action` is still running (survives webview reloads).
 #[tauri::command]
 pub fn play_state() -> bool {
   LAUNCHING.load(Ordering::SeqCst)
 }
 
-/// Removes the generated hosts file on every exit path. The JVM reads it at
-/// startup; the successful path disarms the guard and schedules the removal,
-/// so a failed or cancelled launch cannot leave the join ticket in `logs/`.
+/// Removes the generated hosts file on every exit path so the ticket never stays in `logs/`.
 struct HostsGuard(Option<PathBuf>);
 
 impl HostsGuard {
@@ -321,8 +311,7 @@ fn launch_game(
   crate::common::rotate_log(&game_dir.join("logs").join("game.log"), 20 * 1024 * 1024);
   emit(app, crate::tr!("Запуск…", "Launching…"), 100.0);
 
-  // Pass the classpath as one argument: an `@argfile` splits on whitespace and
-  // breaks on macOS, where the game directory lives under "Application Support".
+  // Pass the classpath as one argument; `@argfile` splits paths with spaces.
   let classpath = build_classpath(game_dir, paths, manifest, loader)?;
 
   let mut version_command = std::process::Command::new(java);
@@ -330,7 +319,7 @@ fn launch_game(
   let version = version_command
     .arg("-version")
     .output()
-    .map_err(|e| format!("{} ({}). {}: {e}", crate::tr!("Java не найдена", "Java not found"), java.display(), crate::tr!("Установите JDK или укажите путь в настройках", "Install a JDK or set the path in settings")))?;
+    .map_err(|e| format!("{} ({}). {}: {e}", crate::tr!("Java не найдена", "Java not found"), java.display(), crate::tr!("Лаунчер не смог найти или установить Java", "The launcher could not find or install Java")))?;
 
   let version_line = String::from_utf8_lossy(&version.stderr)
     .lines()
@@ -349,26 +338,22 @@ fn launch_game(
     .arg(format!("-Xmx{ram_mb}m"))
     .arg(format!("-Djava.library.path={}", paths.natives.display()))
     .arg("-Djava.net.preferIPv4Stack=true")
-    // Read by the client mod: it prints "Biomebay v<version> · <date>" on the HUD.
     .arg(format!("-Dlauncher.version={}", app.package_info().version))
     .arg(format!(
       "-Dlauncher.build={}",
       option_env!("BUILD_DATE").unwrap_or("")
     ))
-    // Rewrites the session server (join/hasJoined) to our API.
     .arg(format!(
       "-javaagent:{}={}/yggdrasil",
       authlib.display(),
       crate::auth::api_base()
     ));
 
-  // macOS requires the game on the first thread of the process.
   if cfg!(target_os = "macos") {
     command.arg("-XstartOnFirstThread");
   }
 
-  // Fabric auto-scans `mods/`; versioned content lives outside it and is
-  // loaded explicitly, so two client versions never see each other's mods.
+  // Versioned content lives outside auto-scanned `mods/` to avoid mixing client versions.
   if !mods.is_empty() {
     let separator = if cfg!(windows) { ";" } else { ":" };
     let list = mods
@@ -384,9 +369,7 @@ fn launch_game(
   let (target, mut hosts_file) = {
     let (hosts, host) = prepare_server_hosts(game_dir, server, ticket)?;
 
-    // A wildcard record (`*.play.example`) makes the ticket host resolve on its
-    // own; only then is the JVM hosts file omitted, which restores normal DNS
-    // for skins and mods.
+    // Skip the hosts file when wildcard DNS resolves ticket hosts itself.
     if let Some(path) = hosts.as_deref() {
       command.arg(format!("-Djdk.net.hosts.file={}", path.display()));
     }
@@ -394,8 +377,7 @@ fn launch_game(
     (format!("{host}:25565"), HostsGuard(hosts))
   };
 
-  // These are game arguments and must come after the main class: passing them
-  // to the JVM fails with "Unrecognized option".
+  // Game arguments must follow the main class; JVM options fail with them.
   let mut game_args: Vec<String> = vec![
     "--username".into(),
     nickname.into(),
@@ -426,8 +408,7 @@ fn launch_game(
     .arg(&classpath)
     .arg(loader.map(|profile| profile.main_class.as_str()).unwrap_or("net.minecraft.client.main.Main"))
     .args(game_args)
-    // Detach stdio into a file: with pipes the game dies from SIGPIPE once the
-    // launcher window is closed, because nobody reads the other end anymore.
+    // Detach stdio to a file; pipes cause SIGPIPE when the launcher closes.
     .stdout(Stdio::from(
       std::fs::OpenOptions::new()
         .create(true)
@@ -445,9 +426,7 @@ fn launch_game(
 
   crate::diag::info(format!("launch cmd: {:?}", masked_args(&command)));
 
-  // Remember where this launch starts in the log: the file is appended to, and
-  // a stale "insufficient memory" line from the previous session must not be
-  // reported for this one.
+  // Remember the log offset so stale errors from a previous session are ignored.
   let log_path = game_dir.join("logs").join("game.log");
   let log_start = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
 
@@ -455,7 +434,6 @@ fn launch_game(
     .spawn()
     .map_err(|e| format!("{}: {e}", crate::tr!("Не удалось запустить игру (нужен Java 17+ в PATH)", "Failed to start the game (Java 17+ is required)")))?;
 
-  // The player may have cancelled while the pipeline was still running.
   if Job::Play.cancelled() {
     let _ = child.kill();
     let _ = child.wait();
@@ -471,8 +449,7 @@ fn launch_game(
     .map_err(|e| e.to_string())?;
   crate::diag::info(format!("game pid={pid}"));
 
-  // The hosts file carries the join ticket in the host name; the JVM has read
-  // it by now, so it must not stay on disk for whoever opens logs/.
+  // The hosts file contains the ticket; remove it after the JVM starts.
   if let Some(path) = hosts_file.disarm() {
     std::thread::spawn(move || {
       std::thread::sleep(std::time::Duration::from_secs(15));
@@ -481,12 +458,8 @@ fn launch_game(
   }
 
   let _ = app.emit("game-started", pid);
+  crate::rebuild_tray_menu(app);
 
-  // Turn the most common startup failures into a readable message instead of a
-  // silent "exit status 1".
-  //
-  // Watch the process for as long as the launcher lives: when the game stops on
-  // its own (or from the tray) the UI gets an event, no polling required.
   let app_handle = app.clone();
 
   std::thread::spawn(move || {
@@ -499,7 +472,6 @@ fn launch_game(
       Err(error) => crate::diag::error(format!("game wait failed: {error}")),
     }
 
-    // A clean exit cannot be explained by a JVM startup error.
     if !matches!(&status, Ok(status) if status.success()) {
       if let Some(reason) = detect_launch_failure(&log_path, log_start) {
         crate::diag::error(format!("game failed: {reason}"));
@@ -509,21 +481,20 @@ fn launch_game(
 
     clear_pid_file(pid);
     let _ = app_handle.emit("game-exited", pid);
+    crate::rebuild_tray_menu(&app_handle);
   });
 
   Ok(())
 }
 
-/// Server ids come from the launcher API; keep them to a safe charset because
-/// they end up in a hosts file line.
+/// Restricted charset: server ids end up in a hosts file line.
 pub(crate) fn valid_server_id(value: &str) -> bool {
   !value.is_empty()
     && value.len() <= 32
     && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-/// Launch arguments with credentials redacted: the access token is valid for a
-/// day and the log is a plain file the user may share or sync.
+/// Redacts credentials from logged launch arguments.
 pub(super) fn masked_args(command: &std::process::Command) -> Vec<String> {
   let mut redact = false;
 
@@ -556,7 +527,6 @@ pub(super) fn masked_args(command: &std::process::Command) -> Vec<String> {
     .collect()
 }
 
-/// Host name of the configured API base url (`https://host:port/path` -> `host`).
 pub(super) fn api_host_from(base: &str) -> Option<String> {
   let without_scheme = base.split("://").nth(1).unwrap_or(base);
   let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
@@ -570,7 +540,6 @@ pub(super) fn api_host_from(base: &str) -> Option<String> {
   (!host.is_empty()).then_some(host)
 }
 
-/// IPv4 of `host:port`, or `None` when it does not resolve.
 fn resolve_ipv4(host: &str, port: u16) -> Option<String> {
   use std::net::ToSocketAddrs;
 
@@ -581,7 +550,6 @@ fn resolve_ipv4(host: &str, port: u16) -> Option<String> {
     .map(|addr| addr.ip().to_string())
 }
 
-/// Host of the configured API base url, resolved to IPv4 for the hosts file.
 fn api_host_entry() -> Option<(String, String)> {
   let host = api_host_from(&crate::auth::api_base())?;
   let ip = resolve_ipv4(&host, 443)?;
@@ -589,9 +557,7 @@ fn api_host_entry() -> Option<(String, String)> {
   Some((host, ip))
 }
 
-/// Hosts the game needs besides the ticket and API hosts. `jdk.net.hosts.file`
-/// replaces DNS for the whole JVM, so a texture CDN the skins still point at
-/// must be listed or every skin download fails with UnknownHostException.
+/// Extra hosts the game needs; `jdk.net.hosts.file` replaces DNS for the whole JVM.
 const GAME_HOSTS: &[&str] = &["textures.minecraft.net"];
 
 fn proxy_ipv4() -> Option<String> {
@@ -604,9 +570,7 @@ fn proxy_ipv4() -> Option<String> {
     .map(|addr| addr.ip().to_string())
 }
 
-/// Writes a hosts file mapping the ticket host to the proxy, so the game can
-/// connect to the virtual host without extra DNS records. The gate plugin reads
-/// the ticket back from the address in the handshake.
+/// Maps the ticket host to the proxy; the gate reads the ticket from the handshake.
 fn prepare_server_hosts(
   game_dir: &Path,
   server: Option<&str>,
@@ -618,8 +582,6 @@ fn prepare_server_hosts(
 
   let host = ticket_host(server, ticket);
 
-  // Wildcard DNS for the ticket hosts means the game can resolve them itself;
-  // replacing the hosts file would only break every other name.
   if resolve_ipv4(&host, 25565).is_some() {
     crate::diag::info(format!("server target {host} resolves, no hosts file"));
 
@@ -635,10 +597,7 @@ fn prepare_server_hosts(
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
   }
 
-  // `jdk.net.hosts.file` replaces the system hosts file for the whole JVM: any
-  // name missing from it fails to resolve, DNS is not consulted. So every host
-  // the game needs has to be listed, including the auth API that
-  // authlib-injector talks to at startup.
+  // `jdk.net.hosts.file` replaces DNS for the JVM; every host the game needs must be listed.
   let mut lines = vec![format!("{ip} {host}")];
 
   for host in GAME_HOSTS {
@@ -669,7 +628,6 @@ fn prepare_server_hosts(
   Ok((Some(path), host))
 }
 
-/// `<id>.<ticket>.play.fasberry.fun`, the shape the gate plugin parses back.
 pub(super) fn ticket_host(server: Option<&str>, ticket: &str) -> String {
   match server {
     Some(id) => format!("{id}.{ticket}{SERVER_SUFFIX}"),
@@ -677,7 +635,7 @@ pub(super) fn ticket_host(server: Option<&str>, ticket: &str) -> String {
   }
 }
 
-/// The API issues base32 (lower case, no padding); anything else is a bug.
+/// API tickets are lowercase unpadded base32.
 pub(super) fn valid_ticket(value: &str) -> bool {
   value.len() == 52
     && value
@@ -685,8 +643,6 @@ pub(super) fn valid_ticket(value: &str) -> bool {
       .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
 }
 
-/// Game window size: the monitor work area minus window decorations, so the
-/// client opens wide instead of exclusive fullscreen.
 fn game_window_size(app: &AppHandle) -> Option<(u32, u32)> {
   let monitor = app
     .get_webview_window("main")
@@ -703,8 +659,7 @@ fn game_window_size(app: &AppHandle) -> Option<(u32, u32)> {
 
 #[tauri::command]
 pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, server: Option<String>) -> Result<(), String> {
-  // One launch at a time: the pid file appears only after the JVM starts, so a
-  // double click would otherwise run two installers over the same files.
+  // One launch at a time; the pid file appears only after the JVM starts.
   let _launch = begin_launch()?;
 
   Job::Play.reset();
@@ -722,8 +677,7 @@ pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, 
   match run_play(&app, &nickname, ram_mb, server.as_deref()).await {
     Ok(()) => Ok(()),
     Err(_) if Job::Play.cancelled() => {
-      // Stopping is a user action, not a failure: no error line in the log and
-      // no "see the log" suffix, the UI shows a neutral notice instead.
+      // A player cancel is not an error and has no log suffix.
       crate::diag::info("play_action cancelled by the player");
       Err(crate::common::cancelled_error())
     }
@@ -739,9 +693,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   let game_dir = get_game_dir();
   ensure_single_instance(&game_dir)?;
 
-  // A background install may hold the install lock for minutes. The player's
-  // launch wins: the prefetch stops at its next cancel check instead of the
-  // Play button waiting for it to finish.
+  // A launch wins over a background install: prefetch stops at its next cancel check.
   Job::Prefetch.request();
 
   emit(app, crate::tr!("Подготовка…", "Preparing…"), 0.0);
@@ -763,7 +715,6 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
   let sink = Sink::Event("download-progress");
 
-  // The background prefetch may still be writing the same files.
   let (manifest, loader, java, mods) = {
     let _install = install_lock().lock().await;
 
@@ -795,12 +746,10 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
   let authlib = install_authlib(app, &game_dir, job).await?;
 
-  // The proxy only accepts logins that carry a ticket issued to this account,
-  // so the launch must not start without one.
+  // The proxy requires a join ticket issued to this account.
   let ticket = crate::auth::request_join_ticket(server, nickname).await?;
 
-  // The game authenticates the session against our Yggdrasil, so the proxy can
-  // verify it instead of trusting the nickname.
+  // The game authenticates against our Yggdrasil session endpoint.
   let game = crate::auth::request_game_session().await?;
 
   let (attest_url, attest_token) = crate::commands::attest::start(nickname, server)?;
