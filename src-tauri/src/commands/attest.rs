@@ -18,7 +18,11 @@ struct Signer {
 
 static CURRENT: Mutex<Option<Signer>> = Mutex::new(None);
 
-pub(crate) fn start(nickname: &str, server: Option<&str>) -> Result<(String, String), String> {
+pub(crate) fn start(
+  app: &tauri::AppHandle,
+  nickname: &str,
+  server: Option<&str>,
+) -> Result<(String, String), String> {
   stop();
 
   let mut token_bytes = [0u8; 32];
@@ -36,9 +40,10 @@ pub(crate) fn start(nickname: &str, server: Option<&str>) -> Result<(String, Str
   let nickname = nickname.to_string();
   let server = server.map(str::to_string);
   let token_thread = token.clone();
+  let app = app.clone();
 
   let handle =
-    std::thread::spawn(move || run(listener, token_thread, nickname, server, stop_thread));
+    std::thread::spawn(move || run(app, listener, token_thread, nickname, server, stop_thread));
 
   *CURRENT.lock().unwrap() = Some(Signer {
     stop,
@@ -73,6 +78,7 @@ impl Drop for ActiveGuard {
 }
 
 fn run(
+  app: tauri::AppHandle,
   listener: TcpListener,
   token: String,
   nickname: String,
@@ -91,10 +97,11 @@ fn run(
         let token = token.clone();
         let nickname = nickname.clone();
         let server = server.clone();
+        let app = app.clone();
 
         std::thread::spawn(move || {
           let _guard = ActiveGuard;
-          let _ = handle_client(stream, &token, &nickname, server.as_deref());
+          let _ = handle_client(stream, &app, &token, &nickname, server.as_deref());
         });
       }
       Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -107,6 +114,7 @@ fn run(
 
 fn handle_client(
   mut stream: TcpStream,
+  app: &tauri::AppHandle,
   token: &str,
   nickname: &str,
   launch_server: Option<&str>,
@@ -145,11 +153,31 @@ fn handle_client(
       let requested = request.get("server").and_then(Value::as_str);
       let server = requested.or(launch_server);
 
-      match tauri::async_runtime::block_on(crate::auth::request_join_ticket(server, nickname)) {
+      match tauri::async_runtime::block_on(crate::auth::request_join_ticket_coded(server, nickname)) {
         Ok(ticket) => respond(&mut stream, json!({ "host": ticket_host(server, &ticket) })),
+        Err(error) => respond(
+          &mut stream,
+          json!({ "error": error.message, "code": error.code }),
+        ),
+      }
+    }
+    Some("panel") => {
+      let requested = request.get("server").and_then(Value::as_str);
+      let server = requested.or(launch_server);
+
+      match tauri::async_runtime::block_on(crate::auth::launcher_panel(nickname, server)) {
+        Ok(panel) => respond(&mut stream, json!({ "panel": panel })),
         Err(error) => respond(&mut stream, json!({ "error": error })),
       }
     }
+    Some("show_launcher") => {
+      crate::show_main(app);
+      respond(&mut stream, json!({ "ok": true }))
+    }
+    Some("quit_game") => match crate::commands::kill_game(app.clone()) {
+      Ok(()) => respond(&mut stream, json!({ "ok": true })),
+      Err(error) => respond(&mut stream, json!({ "error": error })),
+    },
     _ => respond(&mut stream, json!({ "error": "UNKNOWN_TYPE" })),
   }
 }

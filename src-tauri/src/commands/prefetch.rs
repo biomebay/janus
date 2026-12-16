@@ -141,6 +141,7 @@ async fn prefetch_server(app: &AppHandle, game_dir: &Path, target: &PlayTarget) 
 
   let content = sync_content(app, game_dir, Some(&target.server), &target.runtime.minecraft, job, &sink, 52.0, 68.0).await?;
   install_assets(app, game_dir, &manifest, job, &sink, 68.0, 90.0).await?;
+  crate::common::apply_dev_client_mod(game_dir, &target.server)?;
   enforce_client_mod(game_dir, target, &content)?;
 
   emit_prefetch(app, &target.server, crate::tr!("Ресурс-пак…", "Resource pack…"), 90.0);

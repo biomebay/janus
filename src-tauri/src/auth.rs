@@ -129,9 +129,9 @@ struct ValidatePayload {
   debug: Option<bool>,
 }
 
-fn http() -> Result<reqwest::Client, String> {
+pub(crate) fn http() -> Result<reqwest::Client, String> {
   reqwest::Client::builder()
-    .user_agent("janus/0.1.0")
+    .user_agent(format!("BiomebayLauncher/{}", crate::common::version()))
     .timeout(std::time::Duration::from_secs(15))
     .build()
     .map_err(|e| e.to_string())
@@ -436,10 +436,203 @@ pub async fn auth_validate() -> Result<Option<AuthSession>, String> {
   }))
 }
 
+fn valid_qr_token(token: &str) -> bool {
+  (8..=64).contains(&token.len())
+    && token
+      .chars()
+      .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QrStart {
+  pub token: String,
+  pub url: String,
+  pub expires_in: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QrStartPayload {
+  token: String,
+  url: String,
+  #[serde(default)]
+  expires_in: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct QrStatusPayload {
+  status: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum QrPollOutcome {
+  Pending,
+  Expired,
+  Session {
+    nickname: String,
+    #[serde(rename = "expiresAt")]
+    expires_at: String,
+    avatar: String,
+    #[serde(rename = "deviceStatus")]
+    device_status: Option<String>,
+  },
+}
+
+#[tauri::command]
+pub async fn auth_qr_start() -> Result<QrStart, String> {
+  let response = http()?
+    .post(format!("{}/auth/client/qr/generate", api_base()))
+    .json(&serde_json::json!({ "visitorId": Uuid::new_v4().to_string() }))
+    .send()
+    .await
+    .map_err(|e| {
+      crate::diag::info(format!("qr generate network error: {e}"));
+      "NETWORK".to_string()
+    })?;
+
+  if !response.status().is_success() {
+    return Err(match response.status().as_u16() {
+      429 => "TOO_MANY_REQUESTS".to_string(),
+      status => format!("qr generate failed: {status}"),
+    });
+  }
+
+  let payload = response
+    .json::<ApiEnvelope<QrStartPayload>>()
+    .await
+    .map_err(|e| format!("qr generate payload: {e}"))?
+    .data;
+
+  Ok(QrStart {
+    token: payload.token,
+    url: payload.url,
+    expires_in: payload.expires_in,
+  })
+}
+
+#[tauri::command]
+pub async fn auth_qr_poll(token: String) -> Result<QrPollOutcome, String> {
+  if !valid_qr_token(&token) {
+    return Ok(QrPollOutcome::Expired);
+  }
+
+  let response = http()?
+    .get(format!("{}/auth/client/qr/status?token={token}", api_base()))
+    .send()
+    .await
+    .map_err(|e| {
+      crate::diag::info(format!("qr status network error: {e}"));
+      "NETWORK".to_string()
+    })?;
+
+  if !response.status().is_success() {
+    let code = response.status().as_u16();
+    if code == 400 || code == 404 {
+      return Ok(QrPollOutcome::Expired);
+    }
+    return Err(format!("qr status failed: {code}"));
+  }
+
+  let payload = response
+    .json::<ApiEnvelope<QrStatusPayload>>()
+    .await
+    .map_err(|e| format!("qr status payload: {e}"))?
+    .data;
+
+  match payload.status.as_str() {
+    "pending" => Ok(QrPollOutcome::Pending),
+    "expired" => Ok(QrPollOutcome::Expired),
+    "verified" => claim_qr_session(&token).await,
+    _ => Ok(QrPollOutcome::Expired),
+  }
+}
+
+async fn claim_qr_session(token: &str) -> Result<QrPollOutcome, String> {
+  let response = http()?
+    .post(format!("{}/auth/client/qr/claim?token={token}", api_base()))
+    .send()
+    .await
+    .map_err(|e| {
+      crate::diag::info(format!("qr claim network error: {e}"));
+      "NETWORK".to_string()
+    })?;
+
+  if !response.status().is_success() {
+    let code = response.status().as_u16();
+    if code == 400 || code == 404 {
+      return Ok(QrPollOutcome::Expired);
+    }
+    return Err(format!("qr claim failed: {code}"));
+  }
+
+  let payload = response
+    .json::<ApiEnvelope<LoginPayload>>()
+    .await
+    .map_err(|e| format!("qr claim payload: {e}"))?
+    .data;
+
+  save_token(&payload.token)?;
+
+  let device_status = match ensure_device(&payload.token).await {
+    Ok(info) => Some(info.status),
+    Err(error) => {
+      crate::diag::info(format!("device enroll after QR login failed: {error}"));
+      None
+    }
+  };
+
+  Ok(QrPollOutcome::Session {
+    nickname: payload.nickname,
+    expires_at: payload.expires_at,
+    avatar: payload.avatar.unwrap_or_default(),
+    device_status,
+  })
+}
+
+#[tauri::command]
+pub async fn auth_qr_cancel(token: String) -> Result<(), String> {
+  if !valid_qr_token(&token) {
+    return Ok(());
+  }
+
+  let _ = http()?
+    .post(format!("{}/auth/client/qr/cancel?token={token}", api_base()))
+    .send()
+    .await;
+
+  Ok(())
+}
+
 /// One-shot join ticket for the Velocity gate.
 pub async fn request_join_ticket(server: Option<&str>, nickname: &str) -> Result<String, String> {
+  request_join_ticket_coded(server, nickname)
+    .await
+    .map_err(|error| error.message)
+}
+
+/// Stable error code for the in-game reconnect flow; the message stays localized.
+pub(crate) struct TicketError {
+  pub(crate) code: &'static str,
+  pub(crate) message: String,
+}
+
+impl TicketError {
+  fn new(code: &'static str, message: String) -> Self {
+    Self { code, message }
+  }
+}
+
+pub(crate) async fn request_join_ticket_coded(
+  server: Option<&str>,
+  nickname: &str,
+) -> Result<String, TicketError> {
   let Some(token) = load_token() else {
-    return Err(crate::tr!("Сначала войдите в лаунчер", "Sign in to the launcher first").to_string());
+    return Err(TicketError::new(
+      "SESSION_EXPIRED",
+      crate::tr!("Сначала войдите в лаунчер", "Sign in to the launcher first").to_string(),
+    ));
   };
 
   let mut body = serde_json::json!({ "server": server });
@@ -476,48 +669,71 @@ pub async fn request_join_ticket(server: Option<&str>, nickname: &str) -> Result
     }
   }
 
-  let response = http()?
+  let response = http()
+    .map_err(|error| TicketError::new("UNKNOWN", error))?
     .post(format!("{}/launcher/session/ticket", api_base()))
     .bearer_auth(&token)
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("{}: {e}", crate::tr!("Сеть недоступна", "Network unavailable")))?;
+    .map_err(|e| {
+      TicketError::new(
+        "NETWORK",
+        format!("{}: {e}", crate::tr!("Сеть недоступна", "Network unavailable")),
+      )
+    })?;
 
   match response.status().as_u16() {
     401 => {
       let _ = delete_token();
-      return Err(crate::tr!("Сессия истекла, войдите заново", "Session expired, sign in again").to_string());
+      return Err(TicketError::new(
+        "SESSION_EXPIRED",
+        crate::tr!("Сессия истекла, войдите заново", "Session expired, sign in again").to_string(),
+      ));
     }
     403 => {
       let body = response.text().await.unwrap_or_default();
 
       if body.contains("SERVER_UNAVAILABLE") {
-        return Err(
+        return Err(TicketError::new(
+          "SERVER_UNAVAILABLE",
           crate::tr!("Сервер сейчас закрыт для входа", "This server is closed for joining").to_string(),
-        );
+        ));
       }
 
-      if body.contains("DEVICE_") {
-        return Err(
+      if body.contains("DEVICE_INACTIVE") || body.contains("DEVICE_NOT_FOUND") || body.contains("DEVICE_") {
+        return Err(TicketError::new(
+          "DEVICE_INACTIVE",
           crate::tr!(
             "Устройство лаунчера не подтверждено. Подтвердите его на app.fasberry.fun -> Настройки -> Устройства",
             "This launcher device is not approved. Approve it at app.fasberry.fun -> Settings -> Devices"
           )
           .to_string(),
-        );
+        ));
       }
 
-      return Err(format!(
-        "{}: 403",
-        crate::tr!("Не удалось получить пропуск на вход", "Failed to get a join ticket")
+      return Err(TicketError::new(
+        "TICKET_REJECTED",
+        format!(
+          "{}: 403",
+          crate::tr!("Не удалось получить пропуск на вход", "Failed to get a join ticket")
+        ),
+      ));
+    }
+    429 => {
+      return Err(TicketError::new(
+        "RATE_LIMITED",
+        crate::tr!("Слишком много попыток входа", "Too many login attempts").to_string(),
       ));
     }
     200 => {}
     status => {
-      return Err(format!(
-        "{}: {status}",
-        crate::tr!("Не удалось получить пропуск на вход", "Failed to get a join ticket")
+      return Err(TicketError::new(
+        "UNKNOWN",
+        format!(
+          "{}: {status}",
+          crate::tr!("Не удалось получить пропуск на вход", "Failed to get a join ticket")
+        ),
       ));
     }
   }
@@ -525,10 +741,132 @@ pub async fn request_join_ticket(server: Option<&str>, nickname: &str) -> Result
   let payload = response
     .json::<ApiEnvelope<TicketPayload>>()
     .await
-    .map_err(|e| format!("join ticket payload: {e}"))?
+    .map_err(|e| TicketError::new("UNKNOWN", format!("join ticket payload: {e}")))?
     .data;
 
   Ok(payload.ticket)
+}
+
+/// Compact public status/news/account payload for the in-game Biomebay menu.
+pub(crate) async fn launcher_panel(
+  nickname: &str,
+  launch_server: Option<&str>,
+) -> Result<serde_json::Value, String> {
+  let client = http()?;
+  let status_url = format!("{}/server/status?q=all", api_base());
+  let news_url = format!("{}/news/list?limit=6", api_base());
+
+  let (status_response, news_response) = tokio::join!(
+    client.get(&status_url).send(),
+    client.get(&news_url).send()
+  );
+
+  let status_response = status_response.map_err(|error| {
+    crate::diag::info(format!("panel status network error: {error}"));
+    "NETWORK".to_string()
+  })?;
+  if !status_response.status().is_success() {
+    return Err(format!("PANEL_STATUS_HTTP_{}", status_response.status().as_u16()));
+  }
+  let status = status_response
+    .json::<ApiEnvelope<serde_json::Value>>()
+    .await
+    .map_err(|error| format!("panel status payload: {error}"))?
+    .data;
+  let server_map = status
+    .get("servers")
+    .and_then(serde_json::Value::as_object)
+    .ok_or_else(|| "PANEL_SERVERS_MISSING".to_string())?;
+
+  let current = launch_server
+    .map(str::to_string)
+    .filter(|id| server_map.contains_key(id))
+    .or_else(|| {
+      server_map
+        .iter()
+        .find(|(_, server)| server.get("default").and_then(serde_json::Value::as_bool) == Some(true))
+        .map(|(id, _)| id.clone())
+    })
+    .or_else(|| server_map.keys().next().cloned());
+
+  let mut servers: Vec<serde_json::Value> = server_map
+    .iter()
+    .map(|(id, server)| {
+      let available = server.get("available").and_then(serde_json::Value::as_bool).unwrap_or(false);
+      let is_current = current.as_deref() == Some(id.as_str());
+      serde_json::json!({
+        "id": id,
+        "name": server.get("fullname").and_then(serde_json::Value::as_str).unwrap_or(id),
+        "nameEn": server.get("fullname_en").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "online": server.get("online").and_then(serde_json::Value::as_u64).unwrap_or(0),
+        "max": server.get("max").and_then(serde_json::Value::as_u64).unwrap_or(0),
+        "available": available,
+        "status": server.get("status").and_then(serde_json::Value::as_str).unwrap_or("offline"),
+        "description": server.get("description").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "current": is_current,
+        "joinable": is_current && available,
+      })
+    })
+    .collect();
+  servers.sort_by(|left, right| {
+    let left_current = left.get("current").and_then(serde_json::Value::as_bool) == Some(true);
+    let right_current = right.get("current").and_then(serde_json::Value::as_bool) == Some(true);
+    right_current
+      .cmp(&left_current)
+      .then_with(|| {
+        let left_id = left.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+        let right_id = right.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+        left_id.cmp(right_id)
+      })
+  });
+
+  let news = match news_response {
+    Ok(response) if response.status().is_success() => {
+      match response.json::<ApiEnvelope<serde_json::Value>>().await {
+        Ok(envelope) => envelope
+          .data
+          .get("data")
+          .and_then(serde_json::Value::as_array)
+          .map(|items| {
+            items
+              .iter()
+              .take(6)
+              .map(|item| {
+                serde_json::json!({
+                  "id": item.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                  "title": item.get("title").and_then(serde_json::Value::as_str).unwrap_or(""),
+                  "description": item.get("description").and_then(serde_json::Value::as_str).unwrap_or(""),
+                })
+              })
+              .collect::<Vec<_>>()
+          })
+          .unwrap_or_default(),
+        Err(_) => Vec::new(),
+      }
+    }
+    _ => Vec::new(),
+  };
+
+  let device = read_device_info();
+  let account = serde_json::json!({
+    "nickname": nickname,
+    "deviceName": device.as_ref().map(|info| info.name.clone()).unwrap_or_default(),
+    "deviceStatus": device.as_ref().map(|info| info.status.clone()).unwrap_or_else(|| "unknown".to_string()),
+  });
+  let proxy = status.get("proxy");
+  let updated_at = status.get("updatedAt").and_then(serde_json::Value::as_str);
+
+  Ok(serde_json::json!({
+    "currentServer": current,
+    "servers": servers,
+    "news": news,
+    "account": account,
+    "proxy": {
+      "online": proxy.and_then(|value| value.get("online")).and_then(serde_json::Value::as_u64).unwrap_or(0),
+      "max": proxy.and_then(|value| value.get("max")).and_then(serde_json::Value::as_u64).unwrap_or(0),
+    },
+    "updatedAt": updated_at,
+  }))
 }
 
 pub fn dash_uuid(id: &str) -> String {

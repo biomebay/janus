@@ -42,6 +42,8 @@ Channel operations live in `tools/release.ts` (promote/rollback/list).
 | `missing env S3_ACCESS_KEY` | publish secrets not set |
 | `latest.json` has empty `signature` | build ran without `TAURI_UPDATER_PUBKEY`; only allowed for dev builds |
 | `refusing to publish an unsigned prod release` | set the updater vars/secrets or `ALLOW_UNSIGNED_RELEASE=true` |
+| `WINDOWS_CERTIFICATE secret is required for prod releases` | add the base64 `.pfx` and its password secrets, or build a dev channel |
+| `Invalid Authenticode signature` | missing/invalid timestamp or wrong certificate thumbprint; check the imported PFX and `WINDOWS_TIMESTAMP_URL` |
 | updater says `no update available` right after publishing | endpoint channel/version mismatch: check `<api>/releases/<channel>/latest.json` |
 | version looks like `0.1.0+<sha>` | no git tag reachable in CI (`fetch-depth: 0` needed) |
 
@@ -49,8 +51,14 @@ Channel operations live in `tools/release.ts` (promote/rollback/list).
 
 - Keep `fetch-depth: 0`, otherwise `git describe` cannot see tags.
 - Secrets: `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `TAURI_SIGNING_PRIVATE_KEY`,
-  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Vars: `S3_ENDPOINT`, `S3_BUCKET`,
-  `PUBLIC_BASE_URL`, `PUBLIC_API_BASE`, `TAURI_UPDATER_PUBKEY`, `RUNNER_MACOS`,
-  `RUNNER_WINDOWS`.
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `WINDOWS_CERTIFICATE` (base64 `.pfx`),
+  `WINDOWS_CERTIFICATE_PASSWORD`. Vars: `S3_ENDPOINT`, `S3_BUCKET`,
+  `PUBLIC_BASE_URL`, `PUBLIC_API_BASE`, `TAURI_UPDATER_PUBKEY`,
+  `WINDOWS_TIMESTAMP_URL`, `WINDOWS_SIGN_DIGEST`, `WINDOWS_SIGN_TSP`,
+  `RUNNER_MACOS`, `RUNNER_WINDOWS`.
+- Windows Authenticode is applied by `tauri build` via `bundle.windows`
+  (`certificateThumbprint` from the imported PFX). Prod requires the certificate
+  secret; CI verifies the app exe, NSIS exe and MSI and removes the imported
+  certificate afterwards.
 - Self-hosted runners must have bun, rust with the matching target, and Xcode
   command line tools (macOS) or WebView2 + MSVC (Windows).

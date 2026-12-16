@@ -8,6 +8,31 @@ export type UpdaterConfig = {
   endpoint: string;
 };
 
+export type WindowsSigningConfig = {
+  certificateThumbprint: string;
+  digestAlgorithm: string;
+  timestampUrl: string;
+  tsp: boolean;
+};
+
+/**
+ * Authenticode signing uses a certificate already imported into the Windows
+ * CurrentUser\My store. CI imports the secret PFX before the build; local
+ * unsigned builds simply leave the env unset.
+ */
+export function resolveWindowsSigning(): WindowsSigningConfig | undefined {
+  const certificateThumbprint = process.env.WINDOWS_CERTIFICATE_THUMBPRINT?.trim();
+
+  if (!certificateThumbprint) return undefined;
+
+  return {
+    certificateThumbprint,
+    digestAlgorithm: process.env.WINDOWS_SIGN_DIGEST?.trim() || "sha256",
+    timestampUrl: process.env.WINDOWS_TIMESTAMP_URL?.trim() || "http://timestamp.digicert.com",
+    tsp: process.env.WINDOWS_SIGN_TSP?.trim().toLowerCase() !== "false",
+  };
+}
+
 /**
  * Updater configuration comes from the environment so no key material lives in
  * the repo: the public key is baked into the binary by CI
@@ -43,9 +68,10 @@ export function buildConfig(options: BuildOptions): Record<string, unknown> {
   // tauri.conf.json keeps the checked-in default and the updater compares the
   // *bundle* version, not the file name.
   const config: Record<string, unknown> = { version: options.version };
+  const bundle: Record<string, unknown> = {};
 
   if (options.updater) {
-    config.bundle = { createUpdaterArtifacts: true };
+    bundle.createUpdaterArtifacts = true;
     config.plugins = {
       updater: {
         pubkey: options.updater.pubkey,
@@ -58,6 +84,11 @@ export function buildConfig(options: BuildOptions): Record<string, unknown> {
       },
     };
   }
+
+  const windowsSigning = resolveWindowsSigning();
+  if (windowsSigning) bundle.windows = windowsSigning;
+
+  if (Object.keys(bundle).length > 0) config.bundle = bundle;
 
   if (options.apiBase) {
     config.app = {

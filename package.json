@@ -33,7 +33,8 @@
     "solid-js": "1.9.12",
     "solid-sonner": "^0.3.1",
     "solid-transition-group": "0.3.0",
-    "tailwind-variants": "3.2.2"
+    "tailwind-variants": "3.2.2",
+    "uqr": "0.1.2"
   },
   "devDependencies": {
     "@inlang/paraglide-js": "2.29.3",

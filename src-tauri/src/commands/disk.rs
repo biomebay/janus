@@ -1,10 +1,10 @@
 //! Disk usage and cleanup of unused runtimes, mods, packs and JREs.
 
-use super::catalog::{
-  fetch_catalog, fetch_content_manifest, read_content_state, servers_state_path, ServerInstall,
-  ServersState,
+use super::catalog::{fetch_catalog, fetch_content_manifest, read_content_state, ServerInstall};
+use crate::common::{
+  get_game_dir, layout_server, safe_content_path, server_game_dir, servers_dir, shared_assets_dir,
+  shared_content_dir, shared_java_dir, shared_libraries_dir, shared_runtimes_dir,
 };
-use crate::common::get_game_dir;
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
@@ -17,10 +17,13 @@ pub struct ContentOverview {
 }
 
 #[tauri::command]
-pub async fn content_overview(app: AppHandle) -> Result<ContentOverview, String> {
+pub async fn content_overview(app: AppHandle, server: Option<String>) -> Result<ContentOverview, String> {
   let game_dir = get_game_dir();
   let manifest = fetch_content_manifest(&app, None).await?;
-  let state = read_content_state(&game_dir);
+  let server = server
+    .map(|value| value.trim().to_ascii_lowercase())
+    .filter(|value| crate::commands::valid_server_id(value));
+  let state = read_content_state(&game_dir, layout_server(server.as_deref()));
   let mut bundles = std::collections::HashMap::new();
 
   for (name, info) in &manifest.bundles {
@@ -60,17 +63,24 @@ pub struct DiskUsage {
 #[tauri::command]
 pub fn disk_usage() -> DiskUsage {
   let game_dir = get_game_dir();
-  let part = |name: &str| {
-    let path = game_dir.join(name);
-    if path.is_dir() { directory_size(&path) } else { 0 }
-  };
 
-  let runtimes = part("runtimes");
-  let assets = part("assets");
-  let libraries = part("libraries");
-  let mods = part("mods") + part("content/mods");
-  let java = part("java");
-  let packs = part("resourcepacks");
+  let runtimes = directory_size(&shared_runtimes_dir(&game_dir));
+  let assets = directory_size(&shared_assets_dir(&game_dir));
+  let libraries = directory_size(&shared_libraries_dir(&game_dir));
+  let java = directory_size(&shared_java_dir(&game_dir));
+
+  let mut mods = directory_size(&shared_content_dir(&game_dir));
+  let mut packs = 0u64;
+
+  for entry in fs::read_dir(servers_dir(&game_dir)).into_iter().flatten().flatten() {
+    let game = entry.path().join("game");
+    if !game.is_dir() {
+      continue;
+    }
+
+    mods += directory_size(&game.join("mods")) + directory_size(&game.join("content/mods"));
+    packs += directory_size(&game.join("resourcepacks"));
+  }
 
   DiskUsage {
     total: runtimes + assets + libraries + mods + java + packs,
@@ -94,26 +104,37 @@ const RECENT_SERVER_KEEP: usize = 3;
 const RECENT_SERVER_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
 fn recent_installs(game_dir: &Path) -> Vec<(String, ServerInstall)> {
-  let state = fs::read_to_string(servers_state_path(game_dir))
-    .ok()
-    .and_then(|raw| serde_json::from_str::<ServersState>(&raw).ok())
-    .unwrap_or_default();
-
   let now = std::time::SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
     .map(|elapsed| elapsed.as_secs())
     .unwrap_or(0);
 
-  let mut recent: Vec<(String, ServerInstall)> = state
-    .servers
-    .into_iter()
-    .filter(|(_, install)| {
-      install
-        .last_used
-        .map(|used| now.saturating_sub(used) <= RECENT_SERVER_WINDOW_SECS)
-        .unwrap_or(false)
-    })
-    .collect();
+  let mut recent: Vec<(String, ServerInstall)> = Vec::new();
+
+  for entry in fs::read_dir(servers_dir(game_dir)).into_iter().flatten().flatten() {
+    let path = entry.path();
+    if !path.is_dir() {
+      continue;
+    }
+
+    let Some(name) = path.file_name().map(|value| value.to_string_lossy().to_string()) else {
+      continue;
+    };
+    let raw = match fs::read_to_string(path.join("state").join("server.json")) {
+      Ok(raw) => raw,
+      Err(_) => continue,
+    };
+    let Ok(install) = serde_json::from_str::<ServerInstall>(&raw) else {
+      continue;
+    };
+
+    if install
+      .last_used
+      .is_some_and(|used| now.saturating_sub(used) <= RECENT_SERVER_WINDOW_SECS)
+    {
+      recent.push((name, install));
+    }
+  }
 
   recent.sort_by_key(|(_, install)| std::cmp::Reverse(install.last_used.unwrap_or(0)));
   recent.truncate(RECENT_SERVER_KEEP);
@@ -179,68 +200,48 @@ pub async fn cleanup_content(app: AppHandle, keep: Vec<String>) -> Result<Cleanu
     }
   };
 
-  let runtimes_dir = game_dir.join("runtimes");
-  if let Ok(entries) = fs::read_dir(&runtimes_dir) {
-    for entry in entries.flatten() {
-      let name = entry.file_name().to_string_lossy().to_string();
-      if entry.path().is_dir() && !keep_runtimes.contains(&name) {
-        remove_dir(&entry.path(), format!("runtimes/{name}"), &mut removed, &mut freed);
-      }
-    }
-  }
-
-  let content_mods = game_dir.join("content").join("mods");
-  if let Ok(entries) = fs::read_dir(&content_mods) {
-    for version in entries.flatten() {
-      if !version.path().is_dir() {
-        continue;
-      }
-
-      if let Ok(servers) = fs::read_dir(version.path()) {
-        for server in servers.flatten() {
-          let name = server.file_name().to_string_lossy().to_string();
-          if server.path().is_dir() && !keep_servers.contains(&name) {
-            remove_dir(
-              &server.path(),
-              format!("content/mods/{}/{name}", version.file_name().to_string_lossy()),
-              &mut removed,
-              &mut freed,
-            );
-          }
-        }
-      }
-    }
-  }
-
-  for entry in fs::read_dir(game_dir.join("resourcepacks")).into_iter().flatten().flatten() {
+  for entry in fs::read_dir(shared_runtimes_dir(&game_dir)).into_iter().flatten().flatten() {
     let name = entry.file_name().to_string_lossy().to_string();
-    let Some(server) = name.strip_suffix(".zip") else { continue };
-    if !keep_servers.contains(server) && server != "base" {
-      let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-      if fs::remove_file(entry.path()).is_ok() {
-        freed += size;
-        removed.push(format!("resourcepacks/{name}"));
-      }
+    if entry.path().is_dir() && !keep_runtimes.contains(&name) {
+      remove_dir(&entry.path(), format!("shared/runtimes/{name}"), &mut removed, &mut freed);
     }
   }
 
-  for entry in fs::read_dir(game_dir.join("mods")).into_iter().flatten().flatten() {
-    if !entry.path().is_dir() {
-      continue;
-    }
-
-    let name = entry.file_name().to_string_lossy().to_string();
-    if !keep_servers.contains(&name) {
-      remove_dir(&entry.path(), format!("mods/{name}"), &mut removed, &mut freed);
-    }
-  }
-
-  for entry in fs::read_dir(game_dir.join("java")).into_iter().flatten().flatten() {
+  for entry in fs::read_dir(shared_java_dir(&game_dir)).into_iter().flatten().flatten() {
     let name = entry.file_name().to_string_lossy().to_string();
     let Some(major) = name.strip_prefix("jre").and_then(|value| value.parse::<u32>().ok()) else { continue };
 
     if !keep_java.contains(&major) {
-      remove_dir(&entry.path(), format!("java/{name}"), &mut removed, &mut freed);
+      remove_dir(&entry.path(), format!("shared/java/{name}"), &mut removed, &mut freed);
+    }
+  }
+
+  // Drop managed content of servers no longer in the catalog without touching
+  // their worlds, configs or options.
+  for entry in fs::read_dir(servers_dir(&game_dir)).into_iter().flatten().flatten() {
+    let name = entry.file_name().to_string_lossy().to_string();
+    if keep_servers.contains(&name) {
+      continue;
+    }
+
+    let state = read_content_state(&game_dir, &name);
+    let server_game = server_game_dir(&game_dir, &name);
+
+    for path in state.files.keys() {
+      if !safe_content_path(path) {
+        continue;
+      }
+
+      let local = server_game.join(path);
+      if !local.is_file() {
+        continue;
+      }
+
+      let size = local.metadata().map(|meta| meta.len()).unwrap_or(0);
+      if fs::remove_file(&local).is_ok() {
+        freed += size;
+        removed.push(format!("servers/{name}/{path}"));
+      }
     }
   }
 

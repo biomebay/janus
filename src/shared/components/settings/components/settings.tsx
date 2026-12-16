@@ -11,8 +11,11 @@ import {
   For, JSX, onCleanup, onMount, Show, splitProps
 } from "solid-js"
 import { $settings } from "../models/settings.model"
+import { $service } from "../models/service.model"
+import { ServerProfilePanel } from "./profile"
+import { DevicesPanel } from "./devices"
 import {
-  $content, $disk, $dwnld, $game, $prefetch, $serverStatus
+  $content, $disk, $dwnld, $game, $playTarget, $prefetch, $serverStatus
 } from "../../main/models/main.model"
 import { m } from "../../../../paraglide/messages"
 import { getLocale, locales, setLocale, type Locale } from "../../../../paraglide/runtime"
@@ -374,6 +377,13 @@ export const Settings = () => {
   const bundles = useAtomAccessor($content.bundles);
   const launching = useAtomAccessor($dwnld.isActive)
   const prefetchStates = useAtomAccessor($prefetch.states)
+  const playTarget = useAtomAccessor($playTarget)
+  const repairStatus = useAtomAccessor($service.repair.statusesAtom)
+  const rollbackStatus = useAtomAccessor($service.rollback.statusesAtom)
+  const diagnosticsStatus = useAtomAccessor($service.diagnostics.statusesAtom)
+  const repairPending = () => repairStatus()?.isPending ?? false
+  const rollbackPending = () => rollbackStatus()?.isPending ?? false
+  const diagnosticsPending = () => diagnosticsStatus()?.isPending ?? false
 
   // Debug stays hidden: five taps on the version within a couple of seconds
   // toggle it, so support can turn it on without another control in the list.
@@ -506,8 +516,42 @@ export const Settings = () => {
               </Show>
             </div>
           </Category>
+          <Category title={m.settings_category_devices()}>
+            <DevicesPanel />
+          </Category>
+          <Category title={m.settings_category_profile()}>
+            <ServerProfilePanel />
+          </Category>
           <Category title={m.settings_category_disk()}>
             <DiskPanel />
+          </Category>
+          <Category title={m.settings_category_service()}>
+            <div class="flex flex-col gap-3 w-full">
+              <p class="text-xs text-white/50">{m.settings_service_hint()}</p>
+              <div class="flex flex-wrap gap-2">
+                <Button
+                  class="h-10 px-4"
+                  disabled={pathsLocked() || Boolean(gamePid()) || repairPending()}
+                  onClick={() => $service.repair(ctx, playTarget())}
+                >
+                  {m.settings_repair()}
+                </Button>
+                <Button
+                  class="h-10 px-4"
+                  disabled={pathsLocked() || Boolean(gamePid()) || rollbackPending()}
+                  onClick={() => $service.rollback(ctx, playTarget())}
+                >
+                  {m.settings_rollback()}
+                </Button>
+                <Button
+                  class="h-10 px-4"
+                  disabled={diagnosticsPending()}
+                  onClick={() => $service.diagnostics(ctx, playTarget())}
+                >
+                  {m.settings_diagnostics()}
+                </Button>
+              </div>
+            </div>
           </Category>
           <Category title={m.settings_category_appearance()}>
             <div class="flex flex-col gap-2 w-full">

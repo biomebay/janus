@@ -52,7 +52,7 @@ function readStoredSession(): StoredSession {
 export const [session, setSession] = createSignal<StoredSession>(readStoredSession())
 export const deviceStatus = () => session().deviceStatus
 
-function persistSession(auth: AuthSession) {
+export function persistSession(auth: AuthSession) {
   localStorage.setItem("isAuthed", "true")
   localStorage.setItem("nickname", auth.nickname)
   localStorage.setItem("avatar", auth.avatar ?? "")

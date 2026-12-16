@@ -47,6 +47,9 @@ pub(super) struct ContentManifest {
   pub(super) files: Vec<ContentFile>,
   #[serde(default)]
   pub(super) bundles: std::collections::HashMap<String, BundleInfo>,
+  /// Minimum `biomebay-client` mod version required before joining.
+  #[serde(default, rename = "minClientVersion")]
+  pub(super) min_client_version: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +58,8 @@ pub(super) struct BundleInfo {
   #[serde(default)]
   #[allow(dead_code)]
   pub(super) files: Vec<String>,
+  #[serde(default, rename = "minClientVersion")]
+  pub(super) min_client_version: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -146,7 +151,7 @@ pub(super) fn content_mods<'a>(manifest: &'a ContentManifest, server: &str, mine
 }
 
 fn manifest_cache_path() -> PathBuf {
-  crate::common::get_game_dir().join("logs").join("manifest.cache.json")
+  crate::common::state_dir(&crate::common::get_game_dir()).join("manifest.cache.json")
 }
 
 pub(super) async fn fetch_content_manifest(app: &AppHandle, job: Option<Job>) -> Result<ContentManifest, String> {
@@ -205,12 +210,12 @@ async fn fetch_content_manifest_live(app: &AppHandle, job: Option<Job>) -> Resul
   .await
 }
 
-fn content_state_path(game_dir: &Path) -> PathBuf {
-  game_dir.join("logs").join("content.state.json")
+fn content_state_path(game_dir: &Path, server: &str) -> PathBuf {
+  crate::common::server_state_dir(game_dir, server).join("content.state.json")
 }
 
 #[derive(Serialize, Deserialize, Clone)]
-struct FileStamp {
+pub(super) struct FileStamp {
   size: u64,
   mtime: u64,
 }
@@ -220,11 +225,11 @@ pub(super) struct ContentState {
   #[serde(default)]
   pub(super) bundles: std::collections::HashMap<String, String>,
   #[serde(default)]
-  files: std::collections::HashMap<String, FileStamp>,
+  pub(super) files: std::collections::HashMap<String, FileStamp>,
 }
 
-pub(super) fn read_content_state(game_dir: &Path) -> ContentState {
-  let Ok(raw) = fs::read_to_string(content_state_path(game_dir)) else {
+pub(super) fn read_content_state(game_dir: &Path, server: &str) -> ContentState {
+  let Ok(raw) = fs::read_to_string(content_state_path(game_dir, server)) else {
     return ContentState::default();
   };
 
@@ -240,14 +245,81 @@ pub(super) fn read_content_state(game_dir: &Path) -> ContentState {
   ContentState::default()
 }
 
-fn write_content_state(game_dir: &Path, state: &ContentState) {
-  if let Some(parent) = content_state_path(game_dir).parent() {
+pub(super) fn write_content_state(game_dir: &Path, server: &str, state: &ContentState) {
+  let path = content_state_path(game_dir, server);
+  if let Some(parent) = path.parent() {
     let _ = fs::create_dir_all(parent);
   }
 
   if let Ok(raw) = serde_json::to_string_pretty(state) {
-    let _ = fs::write(content_state_path(game_dir), raw);
+    let _ = fs::write(path, raw);
   }
+}
+
+fn backup_dir(game_dir: &Path, server: &str) -> PathBuf {
+  crate::common::server_state_dir(game_dir, server).join("backup")
+}
+
+fn backup_files_dir(game_dir: &Path, server: &str) -> PathBuf {
+  backup_dir(game_dir, server).join("files")
+}
+
+/// Keeps one pre-sync snapshot so a failed update can be rolled back.
+fn begin_backup(game_dir: &Path, server: &str, previous: &ContentState) -> Result<(), String> {
+  let dir = backup_dir(game_dir, server);
+  if dir.exists() {
+    fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+  }
+  fs::create_dir_all(backup_files_dir(game_dir, server)).map_err(|e| e.to_string())?;
+  let raw = serde_json::to_vec_pretty(previous).map_err(|e| e.to_string())?;
+  fs::write(dir.join("content.state.json"), raw).map_err(|e| e.to_string())
+}
+
+fn clear_backup(game_dir: &Path, server: &str) {
+  let dir = backup_dir(game_dir, server);
+  if dir.exists() {
+    let _ = fs::remove_dir_all(dir);
+  }
+}
+
+fn backup_file(game_dir: &Path, server: &str, relative: &str, local: &Path) -> Result<(), String> {
+  if !local.is_file() || !crate::common::safe_content_path(relative) {
+    return Ok(());
+  }
+
+  let saved = backup_files_dir(game_dir, server).join(relative);
+  if saved.is_file() {
+    return Ok(());
+  }
+
+  if let Some(parent) = saved.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+
+  if fs::hard_link(local, &saved).is_err() {
+    fs::copy(local, &saved).map(|_| ()).map_err(|e| e.to_string())?;
+  }
+
+  Ok(())
+}
+
+fn replace_with_copy(source: &Path, target: &Path) -> Result<(), String> {
+  if let Some(parent) = target.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  let staging = target.with_extension("restore");
+  let _ = fs::remove_file(&staging);
+  fs::copy(source, &staging).map_err(|e| e.to_string())?;
+  if target.exists() {
+    let _ = fs::remove_file(target);
+  }
+  fs::rename(&staging, target)
+    .or_else(|_| {
+      fs::copy(&staging, target).map(|_| {
+        let _ = fs::remove_file(&staging);
+      })
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
@@ -260,6 +332,83 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     .as_secs();
 
   Some(FileStamp { size: meta.len(), mtime })
+}
+
+fn is_base_bundle(bundle: Option<&str>) -> bool {
+  matches!(bundle, None | Some("") | Some("base"))
+}
+
+async fn download_content_target(
+  app: &AppHandle,
+  file: &ContentFile,
+  target: &Path,
+  job: Job,
+  sink: &Sink,
+  stage: String,
+  from: f64,
+  to: f64,
+) -> Result<(), String> {
+  let progress = Progress::new(app, sink.clone(), stage, from, to);
+  let mut url = file.url.clone();
+  let mut last_error = None;
+
+  for attempt in 0..2 {
+    let target_path = target.to_path_buf();
+    let current_url = url.clone();
+    let label = format!("{} {}", crate::tr!("Файл", "File"), file.path);
+
+    match with_retry(app, &label, Some(job), || Box::pin(async {
+      crate::common::download_file(&current_url, &target_path, job, Some(&progress)).await
+    }))
+    .await
+    {
+      Ok(()) => {
+        last_error = None;
+        break;
+      }
+      Err(error) => {
+        last_error = Some(error);
+
+        if attempt == 0 {
+          if let Ok(fresh) = fetch_content_manifest(app, Some(job)).await {
+            if let Some(entry) = fresh.files.iter().find(|item| item.path == file.path) {
+              url = entry.url.clone();
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if let Some(error) = last_error {
+    return Err(error);
+  }
+
+  if !crate::common::verify_sha256_async(target.to_path_buf(), file.hash.clone()).await {
+    return Err(format!("{}: {}", file.path, crate::tr!("хэш не совпал", "hash mismatch")));
+  }
+
+  Ok(())
+}
+
+fn materialize_shared_file(source: &Path, target: &Path) -> Result<(), String> {
+  if let Some(parent) = target.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+
+  if target.exists() {
+    let _ = fs::remove_file(target);
+  }
+
+  let immutable_archive = target
+    .extension()
+    .is_some_and(|ext| ext == "jar" || ext == "zip");
+
+  if immutable_archive && fs::hard_link(source, target).is_ok() {
+    return Ok(());
+  }
+
+  fs::copy(source, target).map(|_| ()).map_err(|e| e.to_string())
 }
 
 pub(super) async fn sync_content(
@@ -276,7 +425,10 @@ pub(super) async fn sync_content(
   sink.emit(app, crate::tr!("Проверка файлов…", "Checking files…"), from);
 
   let manifest = fetch_content_manifest(app, Some(job)).await?;
-  let mut state = read_content_state(game_dir);
+  let server_dir = crate::common::layout_server(server);
+  let server_game = crate::common::server_game_dir(game_dir, server_dir);
+  fs::create_dir_all(&server_game).map_err(|e| e.to_string())?;
+  let mut state = read_content_state(game_dir, server_dir);
 
   let files: Vec<ContentFile> = manifest
     .files
@@ -310,11 +462,12 @@ pub(super) async fn sync_content(
 
   let total = files.len().max(1);
   let step = (to - from) / total as f64;
+  begin_backup(game_dir, server_dir, &state)?;
 
   for (index, file) in files.iter().enumerate() {
     ensure_not_cancelled(job)?;
 
-    let local = game_dir.join(&file.path);
+    let local = server_game.join(&file.path);
     let window_from = from + index as f64 * step;
     let window_to = from + (index + 1) as f64 * step;
     let stage = format!("{}: {}/{}", crate::tr!("Файлы", "Files"), index + 1, total);
@@ -335,46 +488,44 @@ pub(super) async fn sync_content(
       continue;
     }
 
-    // Large jars stream their bytes into their progress range.
-    let progress = Progress::new(app, sink.clone(), stage.clone(), window_from, window_to);
+    backup_file(game_dir, server_dir, &file.path, &local)?;
 
-    // Presigned URLs can expire mid-sync: refresh once and retry with the fresh link.
-    let mut url = file.url.clone();
-    let mut last_error = None;
+    if is_base_bundle(file.bundle.as_deref()) {
+      let source = crate::common::shared_content_dir(game_dir).join(minecraft).join(&file.path);
+      let source_ok = source.is_file()
+        && crate::common::verify_sha256_async(source.clone(), file.hash.clone()).await;
 
-    for attempt in 0..2 {
-      let target = local.clone();
-      let current = url.clone();
-
-      match with_retry(app, &format!("{} {}", crate::tr!("Файл", "File"), file.path), Some(job), || Box::pin(async {
-        crate::common::download_file(&current, &target, job, Some(&progress)).await
-      }))
-      .await
-      {
-        Ok(()) => {
-          last_error = None;
-          break;
+      if !source_ok {
+        if source.exists() {
+          let _ = fs::remove_file(&source);
         }
-        Err(error) => {
-          last_error = Some(error);
 
-          if attempt == 0 {
-            if let Ok(fresh) = fetch_content_manifest(app, Some(job)).await {
-              if let Some(entry) = fresh.files.iter().find(|item| item.path == file.path) {
-                url = entry.url.clone();
-              }
-            }
-          }
-        }
+        download_content_target(
+          app,
+          file,
+          &source,
+          job,
+          sink,
+          stage.clone(),
+          window_from,
+          window_to,
+        )
+        .await?;
       }
-    }
 
-    if let Some(error) = last_error {
-      return Err(error);
-    }
-
-    if !crate::common::verify_sha256_async(local.clone(), file.hash.clone()).await {
-      return Err(format!("{}: {}", file.path, crate::tr!("хэш не совпал", "hash mismatch")));
+      materialize_shared_file(&source, &local)?;
+    } else {
+      download_content_target(
+        app,
+        file,
+        &local,
+        job,
+        sink,
+        stage.clone(),
+        window_from,
+        window_to,
+      )
+      .await?;
     }
 
     if let Some(stamp) = file_stamp(&local) {
@@ -384,7 +535,7 @@ pub(super) async fn sync_content(
     sink.emit(app, stage, window_to);
   }
 
-  if let Some(missing) = files.iter().find(|file| !game_dir.join(&file.path).is_file()) {
+  if let Some(missing) = files.iter().find(|file| !server_game.join(&file.path).is_file()) {
     return Err(format!("{}: {}", crate::tr!("Не установлен файл контента", "Content file is missing"), missing.path));
   }
 
@@ -395,7 +546,7 @@ pub(super) async fn sync_content(
     .map(|file| file.path.as_str())
     .collect();
 
-  for entry in walkdir::WalkDir::new(game_dir.join("mods")) {
+  for entry in walkdir::WalkDir::new(server_game.join("mods")) {
     let Ok(entry) = entry else { continue };
     let path = entry.path();
 
@@ -404,12 +555,13 @@ pub(super) async fn sync_content(
     }
 
     let relative = path
-      .strip_prefix(game_dir)
+      .strip_prefix(&server_game)
       .map(|p| p.to_string_lossy().replace('\\', "/"))
       .unwrap_or_default();
 
     if !known.contains(relative.as_str()) {
       crate::diag::info(format!("removing stale mod: {relative}"));
+      let _ = backup_file(game_dir, server_dir, &relative, path);
       let _ = fs::remove_file(path);
     }
   }
@@ -420,14 +572,14 @@ pub(super) async fn sync_content(
     }
   }
 
-  state.files.retain(|path, _| game_dir.join(path).is_file());
-  write_content_state(game_dir, &state);
+  state.files.retain(|path, _| server_game.join(path).is_file());
+  write_content_state(game_dir, server_dir, &state);
 
   Ok(manifest)
 }
 
 fn catalog_cache_path(game_dir: &Path) -> PathBuf {
-  game_dir.join("logs").join("catalog.cache.json")
+  crate::common::state_dir(game_dir).join("catalog.cache.json")
 }
 
 pub(super) async fn fetch_catalog(_app: &AppHandle, game_dir: &Path) -> Option<Catalog> {
@@ -559,10 +711,6 @@ pub(super) async fn resolve_target(
   Ok(PlayTarget { server, runtime, pack, client_mod })
 }
 
-pub(super) fn servers_state_path(game_dir: &Path) -> PathBuf {
-  game_dir.join("logs").join("servers.state.json")
-}
-
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ServerInstall {
@@ -574,35 +722,22 @@ pub(super) struct ServerInstall {
   pub(super) last_used: Option<u64>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-pub(super) struct ServersState {
-  #[serde(default)]
-  pub(super) servers: std::collections::HashMap<String, ServerInstall>,
-}
-
 pub(super) fn record_server_install(game_dir: &Path, target: &PlayTarget, manifest: &ContentManifest) {
-  let path = servers_state_path(game_dir);
-  let mut state = fs::read_to_string(&path)
-    .ok()
-    .and_then(|raw| serde_json::from_str::<ServersState>(&raw).ok())
-    .unwrap_or_default();
+  let path = crate::common::server_state_dir(game_dir, &target.server).join("server.json");
 
   let bundle = content_bundle_version(manifest, Some(&target.server), &target.runtime.minecraft);
 
-  state.servers.insert(
-    target.server.clone(),
-    ServerInstall {
-      runtime: Some(target.runtime.key()),
-      minecraft: Some(target.runtime.minecraft.clone()),
-      bundle,
-      pack: target.pack.clone(),
-      java_major: Some(target.runtime.java_major),
-      last_used: std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|elapsed| elapsed.as_secs()),
-    },
-  );
+  let state = ServerInstall {
+    runtime: Some(target.runtime.key()),
+    minecraft: Some(target.runtime.minecraft.clone()),
+    bundle,
+    pack: target.pack.clone(),
+    java_major: Some(target.runtime.java_major),
+    last_used: std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .ok()
+      .map(|elapsed| elapsed.as_secs()),
+  };
 
   if let Some(parent) = path.parent() {
     let _ = fs::create_dir_all(parent);
@@ -613,12 +748,85 @@ pub(super) fn record_server_install(game_dir: &Path, target: &PlayTarget, manife
   }
 }
 
-/// Required client mod must exist and match this runtime's Minecraft version.
+fn effective_min_client_version(manifest: &ContentManifest, server: Option<&str>, minecraft: &str) -> Option<String> {
+  content_bundle_names(server, minecraft)
+    .iter()
+    .find_map(|name| manifest.bundles.get(name).and_then(|bundle| bundle.min_client_version.clone()))
+    .or_else(|| manifest.min_client_version.clone())
+}
+
+fn client_mod_version(path: &str) -> Option<String> {
+  let name = path.rsplit('/').next()?;
+  let version = name.strip_prefix("biomebay-client-")?.strip_suffix(".jar")?;
+  (!version.is_empty()).then(|| version.to_string())
+}
+
+fn version_at_least(installed: &str, required: &str) -> bool {
+  let parse = |value: &str| -> Vec<u64> {
+    value
+      .split('.')
+      .map(|part| {
+        part
+          .chars()
+          .take_while(char::is_ascii_digit)
+          .collect::<String>()
+          .parse::<u64>()
+          .unwrap_or(0)
+      })
+      .collect()
+  };
+
+  let left = parse(installed);
+  let right = parse(required);
+  let len = left.len().max(right.len());
+
+  for index in 0..len {
+    let a = left.get(index).copied().unwrap_or(0);
+    let b = right.get(index).copied().unwrap_or(0);
+    if a != b {
+      return a > b;
+    }
+  }
+
+  true
+}
+
+fn check_min_client_version(
+  manifest: &ContentManifest,
+  target: &PlayTarget,
+  installed_path: &str,
+) -> Result<(), String> {
+  let Some(required) = effective_min_client_version(manifest, Some(&target.server), &target.runtime.minecraft) else {
+    return Ok(());
+  };
+
+  let installed_version = client_mod_version(installed_path);
+
+  if installed_version.as_deref().is_none_or(|version| !version_at_least(version, &required)) {
+    let installed_label = installed_version.unwrap_or_else(|| "unknown".to_string());
+    return Err(format!(
+      "{} ({}: {} {installed_label}, {} {required})",
+      crate::tr!(
+        "Клиентский мод устарел - обновите сервер в лаунчере",
+        "The client mod is outdated - update this server in the launcher"
+      ),
+      target.server,
+      crate::tr!("установлен", "installed"),
+      crate::tr!("требуется", "required")
+    ));
+  }
+
+  Ok(())
+}
+
+/// Required client mod must exist, match this runtime's version and satisfy
+/// the manifest's minimum `biomebay-client` version.
 pub(super) fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest: &ContentManifest) -> Result<(), String> {
   if target.client_mod != "required" {
     return Ok(());
   }
 
+  let server_game = crate::common::server_game_dir(game_dir, &target.server);
   let server_prefix = format!("mods/{}/", target.server);
   // `client_mod: required` means the Biomebay mod, not any base jar like fabric-api.
   let base_jar = |file: &ContentFile| {
@@ -633,17 +841,38 @@ pub(super) fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest:
   let matches_runtime = |file: &ContentFile| {
     base_jar(file)
       && file_minecraft_allowed(file, &target.runtime.minecraft)
-      && game_dir.join(&file.path).is_file()
+      && server_game.join(&file.path).is_file()
   };
 
-  if manifest.files.iter().any(matches_runtime) {
+  if crate::common::dev_client_mod_override_enabled() {
+    let Some(installed) = crate::common::dev_client_mod_installed(game_dir, &target.server) else {
+      return Err(format!(
+        "{}: {}",
+        crate::tr!(
+          "Клиентский мод из BIOMEBAY_DEV_CLIENT_MOD не найден",
+          "The BIOMEBAY_DEV_CLIENT_MOD client mod is missing"
+        ),
+        target.server
+      ));
+    };
+
+    let relative = installed
+      .strip_prefix(&server_game)
+      .map(|path| path.to_string_lossy().replace('\\', "/"))
+      .unwrap_or_else(|_| installed.to_string_lossy().to_string());
+    check_min_client_version(manifest, target, &relative)?;
+    return Ok(());
+  }
+
+  if let Some(installed) = manifest.files.iter().find(|file| matches_runtime(file)) {
+    check_min_client_version(manifest, target, &installed.path)?;
     return Ok(());
   }
 
   let installed_other_version = manifest
     .files
     .iter()
-    .any(|file| base_jar(file) && game_dir.join(&file.path).is_file());
+    .any(|file| base_jar(file) && server_game.join(&file.path).is_file());
 
   let message = if installed_other_version {
     crate::tr!(
@@ -658,4 +887,198 @@ pub(super) fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest:
   };
 
   Err(format!("{message}: {} ({})", target.server, target.runtime.minecraft))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairReport {
+  checked: usize,
+  repaired: usize,
+  removed: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackReport {
+  restored: usize,
+  removed: usize,
+}
+
+fn game_running_error() -> String {
+  crate::tr!("Закройте игру перед обслуживанием файлов", "Close the game before servicing files").to_string()
+}
+
+/// Re-hashes all managed content for a server and reinstalls corrupted or stale files.
+#[tauri::command]
+pub async fn repair_server(app: AppHandle, server: Option<String>) -> Result<RepairReport, String> {
+  if crate::commands::running_pid().is_some() {
+    return Err(game_running_error());
+  }
+
+  let game_dir = crate::common::get_game_dir();
+  let target = resolve_target(&app, &game_dir, server.as_deref()).await?;
+  let server_id = target.server.clone();
+  let minecraft = target.runtime.minecraft.clone();
+  let server_game = crate::common::server_game_dir(&game_dir, &server_id);
+
+  // A repair wins over background prefetch just like a launch does.
+  crate::common::Job::Prefetch.request();
+  let job = crate::common::Job::Play;
+  job.reset();
+
+  let _install = super::install::install_lock().lock().await;
+  if crate::commands::running_pid().is_some() {
+    return Err(game_running_error());
+  }
+
+  let manifest = fetch_content_manifest(&app, Some(job)).await?;
+  let files: Vec<&ContentFile> = manifest
+    .files
+    .iter()
+    .filter(|file| !file.path.starts_with("libraries/") && file.path != "client.jar")
+    .filter(|file| content_file_allowed(file, Some(&server_id), &minecraft))
+    .filter(|file| crate::common::safe_content_path(&file.path))
+    .collect();
+
+  let sink = Sink::Event("repair-progress");
+  sink.emit(&app, crate::tr!("Проверка хэшей…", "Checking hashes…"), 0.0);
+
+  let mut repaired = 0usize;
+  let checked = files.len();
+
+  for file in &files {
+    let local = server_game.join(&file.path);
+    let local_ok = local.is_file()
+      && crate::common::verify_sha256_async(local.clone(), file.hash.clone()).await;
+
+    if local_ok {
+      if is_base_bundle(file.bundle.as_deref()) {
+        let source = crate::common::shared_content_dir(&game_dir).join(&minecraft).join(&file.path);
+        if source.is_file()
+          && !crate::common::verify_sha256_async(source.clone(), file.hash.clone()).await
+        {
+          let _ = fs::remove_file(&source);
+        }
+      }
+      continue;
+    }
+
+    if local.exists() {
+      let _ = fs::remove_file(&local);
+    }
+
+    if is_base_bundle(file.bundle.as_deref()) {
+      let source = crate::common::shared_content_dir(&game_dir).join(&minecraft).join(&file.path);
+      if source.is_file()
+        && !crate::common::verify_sha256_async(source.clone(), file.hash.clone()).await
+      {
+        let _ = fs::remove_file(&source);
+      }
+    }
+
+    repaired += 1;
+  }
+
+  // Managed files from a previous manifest that are no longer part of this server.
+  let expected: std::collections::HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
+  let previous_state = read_content_state(&game_dir, &server_id);
+  let mut removed = 0usize;
+
+  for path in previous_state.files.keys() {
+    if expected.contains(path.as_str()) || !crate::common::safe_content_path(path) {
+      continue;
+    }
+    let local = server_game.join(path);
+    if local.is_file() && fs::remove_file(&local).is_ok() {
+      removed += 1;
+    }
+  }
+
+  let content = sync_content(&app, &game_dir, Some(&server_id), &minecraft, job, &sink, 0.0, 96.0).await?;
+  crate::common::apply_dev_client_mod(&game_dir, &server_id)?;
+  enforce_client_mod(&game_dir, &target, &content)?;
+  ensure_pack_enabled_safe(Some(&server_id));
+  let _ = crate::pack::adopt_synced_pack(&app, Some(&server_id)).await;
+
+  crate::diag::info(format!(
+    "repair: server={server_id} checked={checked} repaired={repaired} removed={removed}"
+  ));
+
+  Ok(RepairReport { checked, repaired, removed })
+}
+
+fn ensure_pack_enabled_safe(server: Option<&str>) {
+  if let Err(error) = crate::pack::ensure_pack_enabled(server) {
+    crate::diag::warn(format!("pack enable after service failed: {error}"));
+  }
+}
+
+/// Restores the snapshot taken before the last successful content sync.
+#[tauri::command]
+pub async fn rollback_server(app: AppHandle, server: Option<String>) -> Result<RollbackReport, String> {
+  if crate::commands::running_pid().is_some() {
+    return Err(game_running_error());
+  }
+
+  let game_dir = crate::common::get_game_dir();
+  let target = resolve_target(&app, &game_dir, server.as_deref()).await?;
+  let server_id = target.server;
+
+  crate::common::Job::Prefetch.request();
+  let _install = super::install::install_lock().lock().await;
+  if crate::commands::running_pid().is_some() {
+    return Err(game_running_error());
+  }
+
+  let backup = backup_dir(&game_dir, &server_id);
+  let raw = fs::read_to_string(backup.join("content.state.json")).map_err(|_| {
+    crate::tr!("Нет точки отката для этого сервера", "There is no rollback point for this server").to_string()
+  })?;
+  let previous: ContentState =
+    serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", crate::tr!("Откат повреждён", "Rollback is corrupt")))?;
+
+  let current = read_content_state(&game_dir, &server_id);
+  let server_game = crate::common::server_game_dir(&game_dir, &server_id);
+  let saved = backup.join("files");
+  let mut restored = 0usize;
+  let mut saved_paths = std::collections::HashSet::new();
+
+  if saved.is_dir() {
+    for entry in walkdir::WalkDir::new(&saved).into_iter().filter_map(Result::ok) {
+      if !entry.file_type().is_file() {
+        continue;
+      }
+      let Ok(relative) = entry.path().strip_prefix(&saved) else { continue };
+      let relative = relative.to_string_lossy().replace('\\', "/");
+      if !crate::common::safe_content_path(&relative) {
+        continue;
+      }
+      replace_with_copy(entry.path(), &server_game.join(&relative))?;
+      saved_paths.insert(relative);
+      restored += 1;
+    }
+  }
+
+  let mut removed = 0usize;
+  for path in current.files.keys() {
+    if previous.files.contains_key(path)
+      || saved_paths.contains(path)
+      || !crate::common::safe_content_path(path)
+    {
+      continue;
+    }
+    let local = server_game.join(path);
+    if local.is_file() && fs::remove_file(&local).is_ok() {
+      removed += 1;
+    }
+  }
+
+  write_content_state(&game_dir, &server_id, &previous);
+  clear_backup(&game_dir, &server_id);
+  ensure_pack_enabled_safe(Some(&server_id));
+  let _ = crate::pack::adopt_synced_pack(&app, Some(&server_id)).await;
+
+  crate::diag::info(format!("rollback: server={server_id} restored={restored} removed={removed}"));
+
+  Ok(RollbackReport { restored, removed })
 }

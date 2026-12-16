@@ -84,7 +84,32 @@ repo:
 | `TAURI_UPDATER_PUBKEY` | CI var (public) | public minisign key baked into the build; also switches the updater on |
 | `TAURI_SIGNING_PRIVATE_KEY` | CI secret | private key used by `tauri build` to sign updater artifacts |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | CI secret | password of the private key |
+| `WINDOWS_CERTIFICATE` | CI secret | base64-encoded `.pfx` with the Authenticode code-signing certificate |
+| `WINDOWS_CERTIFICATE_PASSWORD` | CI secret | password of the `.pfx` |
+| `WINDOWS_CERTIFICATE_THUMBPRINT` | env | thumbprint of the imported certificate; toolkit injects it into `bundle.windows` |
+| `WINDOWS_TIMESTAMP_URL` | var (optional) | RFC 3161 timestamp server (default `http://timestamp.digicert.com`) |
+| `WINDOWS_SIGN_DIGEST` | var (optional) | Authenticode digest algorithm (default `sha256`) |
+| `WINDOWS_SIGN_TSP` | var (optional) | `false` switches from RFC 3161 `/tr` to legacy `/t` timestamping |
 | `PUBLIC_API_BASE` | var | origin of the release API (default `https://api.fasberry.fun`) |
+
+CI imports `WINDOWS_CERTIFICATE` into `Cert:\CurrentUser\My`, puts its thumbprint in
+`WINDOWS_CERTIFICATE_THUMBPRINT`, and `tools/build` adds `bundle.windows`
+(`certificateThumbprint`, `digestAlgorithm`, `timestampUrl`, `tsp`) to the
+`--config` override. Tauri signs the app exe, the NSIS installer and the MSI
+with `signtool` before writing the updater `.sig`, so the updater signature and
+the Authenticode signature stay in sync. A prod build fails when the certificate
+secret is missing (unless `ALLOW_UNSIGNED_RELEASE=true`, set locally or as a repo
+variable to allow an unsigned CI release); dev builds stay unsigned when it is
+not configured. CI verifies each final artifact with `Get-AuthenticodeSignature`
+(valid chain and expected thumbprint) and removes the imported certificate
+afterwards.
+
+Generate the base64 secret from the `.pfx` (keep the password in
+`WINDOWS_CERTIFICATE_PASSWORD`):
+
+```bash
+base64 -w 0 certificate.pfx
+```
 
 Staging builds (`--api http://192.168.x.x:4204`) need the macOS local network
 permission: the first launch shows a prompt (see `src-tauri/Info.plist`), and a
@@ -104,8 +129,10 @@ bun tauri signer generate -w ~/.tauri/fasberry.key
 # private key + password -> TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) (repo secrets)
 ```
 
-OS-level signing (Apple notarization, Authenticode) is still missing: first
-launch shows Gatekeeper / SmartScreen.
+Apple notarization for macOS is still missing: first launch there shows
+Gatekeeper. Windows Authenticode is wired for CI when the certificate secrets are
+configured; SmartScreen reputation builds up over releases signed with the same
+certificate.
 
 ## Channels: promote and rollback
 

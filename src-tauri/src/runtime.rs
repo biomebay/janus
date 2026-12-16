@@ -96,7 +96,7 @@ pub struct RuntimePaths {
 
 impl RuntimePaths {
   pub fn new(game_dir: &Path, descriptor: &RuntimeDescriptor) -> Self {
-    let root = game_dir.join("runtimes").join(descriptor.key());
+    let root = crate::common::shared_runtimes_dir(game_dir).join(descriptor.key());
 
     RuntimePaths {
       client: root.join("client.jar"),
@@ -159,7 +159,7 @@ mod tests {
     assert_eq!(descriptor.key(), "1.20.4-fabric-0.16.14-java21");
     assert_eq!(
       RuntimePaths::new(Path::new("/games"), &descriptor).client,
-      Path::new("/games/runtimes/1.20.4-fabric-0.16.14-java21/client.jar")
+      Path::new("/games/shared/runtimes/1.20.4-fabric-0.16.14-java21/client.jar")
     );
   }
 

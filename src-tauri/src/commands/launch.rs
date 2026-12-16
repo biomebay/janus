@@ -62,44 +62,158 @@ fn clamp_ram(ram_mb: u32) -> u32 {
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaunchFailureKind {
+  OutOfMemory,
+  JavaVersion,
+  ModConflict,
+  CorruptFiles,
+  JvmOption,
+  AuthSession,
+  Crash,
+}
+
+impl LaunchFailureKind {
+  fn message(self) -> String {
+    match self {
+      Self::OutOfMemory => crate::tr!(
+        "Игре не хватило памяти. Уменьшите RAM для игры в настройках (например, до 2048 МБ), закройте лишние приложения и запустите снова.",
+        "The game ran out of memory. Lower the game RAM in settings (for example to 2048 MB), close other applications and try again.",
+      ),
+      Self::JavaVersion => crate::tr!(
+        "Игре не подходит установленная Java. Перезапустите игру - лаунчер подберёт нужный JRE; если не поможет, откройте Настройки -> Обслуживание -> «Проверить и восстановить».",
+        "The installed Java does not match the game. Restart the game - the launcher will pick the right JRE; if that fails, open Settings -> Maintenance -> Check and repair.",
+      ),
+      Self::ModConflict => crate::tr!(
+        "Конфликт или повреждение модов. Откройте Настройки -> Обслуживание -> «Проверить и восстановить» для этого сервера.",
+        "Mod conflict or corruption. Open Settings -> Maintenance -> Check and repair for this server.",
+      ),
+      Self::CorruptFiles => crate::tr!(
+        "Файлы клиента или модов повреждены. Откройте Настройки -> Обслуживание -> «Проверить и восстановить».",
+        "Client or mod files are corrupted. Open Settings -> Maintenance -> Check and repair.",
+      ),
+      Self::JvmOption => crate::tr!(
+        "Игра не запустилась: неверный аргумент JVM. Экспортируйте диагностику в Настройках -> Обслуживание и приложите её к обращению.",
+        "The game failed to start: invalid JVM argument. Export diagnostics in Settings -> Maintenance and attach it to a report.",
+      ),
+      Self::AuthSession => crate::tr!(
+        "Игра не смогла подтвердить сессию. Проверьте вход в лаунчер и интернет; при необходимости войдите заново.",
+        "The game could not verify the session. Check your launcher sign-in and connection; sign in again if needed.",
+      ),
+      Self::Crash => crate::tr!(
+        "Игра аварийно завершилась. Экспортируйте диагностику в Настройках -> Обслуживание и приложите её к обращению.",
+        "The game crashed. Export diagnostics in Settings -> Maintenance and attach it to a report.",
+      ),
+    }
+    .to_string()
+  }
+}
+
+pub(super) fn classify_launch_failure(text: &str) -> Option<LaunchFailureKind> {
+  let lower = text.to_ascii_lowercase();
+  let any = |patterns: &[&str]| patterns.iter().any(|pattern| lower.contains(pattern));
+
+  if any(&[
+    "outofmemoryerror",
+    "insufficient memory",
+    "paging file is too small",
+    "could not reserve enough space for object heap",
+    "cannot allocate memory",
+    "native memory allocation",
+    "there is insufficient memory for the java runtime",
+  ]) {
+    return Some(LaunchFailureKind::OutOfMemory);
+  }
+
+  if any(&[
+    "unsupportedclassversionerror",
+    "compiled by a more recent version",
+    "class file version",
+    "java.lang.classformaterror",
+  ]) {
+    return Some(LaunchFailureKind::JavaVersion);
+  }
+
+  if any(&[
+    "duplicatemodsfoundexception",
+    "modresolutionexception",
+    "mod resolution",
+    "incompatible mod",
+    "mixinapplyerror",
+    "mixintransformererror",
+    "mixin transformation",
+    "invalidmixin",
+    "invalid mixin",
+    "mixin config",
+    "mixins apply",
+    "requires mod",
+    "breaks mod",
+    "conflicting mod",
+  ]) {
+    return Some(LaunchFailureKind::ModConflict);
+  }
+
+  if any(&[
+    "invalid or corrupt jarfile",
+    "zipexception",
+    "could not find or load main class",
+    "noclassdeffounderror",
+    "classnotfoundexception",
+    "error loading class",
+    "failed to load mod",
+    "corrupted",
+    "error reading",
+  ]) {
+    return Some(LaunchFailureKind::CorruptFiles);
+  }
+
+  if any(&[
+    "unrecognized option",
+    "unrecognized vm option",
+    "could not create the java virtual machine",
+    "error: could not find or load main class net.fabricmc",
+  ]) {
+    return Some(LaunchFailureKind::JvmOption);
+  }
+
+  if any(&[
+    "failed to verify username",
+    "invalid session",
+    "authentication servers are down",
+    "failed to login",
+    "failed to authenticate",
+    "authlib",
+    "yggdrasil",
+    "attestation failed",
+    "join ticket",
+  ]) {
+    return Some(LaunchFailureKind::AuthSession);
+  }
+
+  None
+}
+
 /// Maps common JVM startup failures from the game log to a user-facing message.
-fn detect_launch_failure(log_path: &Path, from: u64) -> Option<String> {
-  let raw = fs::read(log_path).ok()?;
-  let start = usize::try_from(from).unwrap_or(0).min(raw.len());
-  let section = &raw[start..];
-  let tail = &section[section.len().saturating_sub(16 * 1024)..];
-  let text = String::from_utf8_lossy(tail);
+fn detect_launch_failure(log_path: &Path, from: u64, exit_code: Option<i32>) -> Option<String> {
+  let raw = fs::read(log_path).ok();
+  let text = raw.as_deref().map(|raw| {
+    let start = usize::try_from(from).unwrap_or(0).min(raw.len());
+    let section = &raw[start..];
+    let tail = &section[section.len().saturating_sub(32 * 1024)..];
+    String::from_utf8_lossy(tail).into_owned()
+  });
 
-  if text.contains("insufficient memory") || text.contains("paging file is too small") {
-    return Some(
-      crate::tr!(
-        "Игре не хватило памяти. Уменьшите RAM для игры в настройках (например, до 2048 МБ) или закройте лишние приложения.",
-        "The game ran out of memory. Lower the game RAM in settings (for example to 2048 MB) or close other applications.",
-      )
-      .into(),
-    );
-  }
-
-  if text.contains("UnsupportedClassVersionError")
-    || text.contains("has been compiled by a more recent version")
+  if let Some(kind) = text
+    .as_deref()
+    .and_then(classify_launch_failure)
   {
-    return Some(
-      crate::tr!(
-        "Игре нужна другая версия Java. Перезапустите игру: лаунчер подберёт подходящую Java автоматически.",
-        "The game needs a different Java version. Restart the game: the launcher will pick a matching Java automatically.",
-      )
-      .into(),
-    );
+    return Some(kind.message());
   }
 
-  if text.contains("Unrecognized option") {
-    return Some(
-      crate::tr!(
-        "Игра не запустилась: неверный аргумент JVM. Пришлите logs/game.log.",
-        "The game failed to start: invalid JVM argument. Please send logs/game.log.",
-      )
-      .into(),
-    );
+  // The log often ends with a mod list or a short stack trace, so only a real
+  // non-zero exit code gets the generic crash message.
+  if exit_code.is_some_and(|code| code != 0) {
+    return Some(LaunchFailureKind::Crash.message());
   }
 
   None
@@ -173,6 +287,9 @@ pub(crate) fn running_pid() -> Option<u32> {
   Some(record.pid)
 }
 
+/// PID the launcher itself asked to stop; its non-zero exit must not be toasted as a crash.
+static STOPPING_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn terminate(pid: u32) {
   if cfg!(windows) {
     let mut command = std::process::Command::new("taskkill");
@@ -200,6 +317,7 @@ pub fn kill_game(app: AppHandle) -> Result<(), String> {
   };
 
   crate::diag::info(format!("stopping game pid={pid}"));
+  STOPPING_PID.store(pid, Ordering::SeqCst);
   terminate(pid);
 
   std::thread::spawn(move || {
@@ -308,7 +426,12 @@ fn launch_game(
   attest_token: &str,
 ) -> Result<(), String> {
   crate::diag::info("stage: launch");
-  crate::common::rotate_log(&game_dir.join("logs").join("game.log"), 20 * 1024 * 1024);
+  let server_dir = crate::common::layout_server(server);
+  let server_game = crate::common::server_game_dir(game_dir, server_dir);
+  let game_logs = server_game.join("logs");
+  fs::create_dir_all(&game_logs).map_err(|e| e.to_string())?;
+  let log_path = game_logs.join("game.log");
+  crate::common::rotate_log(&log_path, 20 * 1024 * 1024);
   emit(app, crate::tr!("Запуск…", "Launching…"), 100.0);
 
   // Pass the classpath as one argument; `@argfile` splits paths with spaces.
@@ -332,7 +455,8 @@ fn launch_game(
   let mut command = std::process::Command::new(java);
   crate::common::no_console(&mut command);
   command
-    .current_dir(game_dir)
+    .current_dir(&server_game)
+    .env("BIOMEBAY_AUTOJOIN", "1")
     .env("BIOMEBAY_ATTEST_URL", attest_url)
     .env("BIOMEBAY_ATTEST_TOKEN", attest_token)
     .arg(format!("-Xmx{ram_mb}m"))
@@ -366,15 +490,15 @@ fn launch_game(
     crate::diag::info(format!("mods: {} jar(s) for this launch", mods.len()));
   }
 
-  let (target, mut hosts_file) = {
-    let (hosts, host) = prepare_server_hosts(game_dir, server, ticket)?;
+  let mut hosts_file = {
+    let (hosts, _host) = prepare_server_hosts(game_dir, server, ticket)?;
 
     // Skip the hosts file when wildcard DNS resolves ticket hosts itself.
     if let Some(path) = hosts.as_deref() {
       command.arg(format!("-Djdk.net.hosts.file={}", path.display()));
     }
 
-    (format!("{host}:25565"), HostsGuard(hosts))
+    HostsGuard(hosts)
   };
 
   // Game arguments must follow the main class; JVM options fail with them.
@@ -384,9 +508,9 @@ fn launch_game(
     "--version".into(),
     manifest.id.clone(),
     "--gameDir".into(),
-    ".".into(),
+    server_game.to_string_lossy().into_owned(),
     "--assetsDir".into(),
-    "assets".into(),
+    crate::common::shared_assets_dir(game_dir).to_string_lossy().into_owned(),
     "--assetIndex".into(),
     manifest.asset_index.id.clone(),
     "--uuid".into(),
@@ -401,8 +525,6 @@ fn launch_game(
     game_args.extend(["--width".into(), width.to_string(), "--height".into(), height.to_string()]);
   }
 
-  game_args.extend(["--quickPlayMultiplayer".into(), target.clone()]);
-
   command
     .arg("-cp")
     .arg(&classpath)
@@ -413,21 +535,20 @@ fn launch_game(
       std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(game_dir.join("logs").join("game.log"))
+        .open(&log_path)
         .map_err(|e| format!("{}: {e}", crate::tr!("Не удалось открыть game.log", "Failed to open game.log")))?,
     ))
     .stderr(Stdio::from(
       std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(game_dir.join("logs").join("game.log"))
+        .open(&log_path)
         .map_err(|e| format!("{}: {e}", crate::tr!("Не удалось открыть game.log", "Failed to open game.log")))?,
     ));
 
   crate::diag::info(format!("launch cmd: {:?}", masked_args(&command)));
 
   // Remember the log offset so stale errors from a previous session are ignored.
-  let log_path = game_dir.join("logs").join("game.log");
   let log_start = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
 
   let mut child = command
@@ -465,15 +586,19 @@ fn launch_game(
   std::thread::spawn(move || {
     let status = child.wait();
     crate::commands::attest::stop();
+    let stopped_by_launcher =
+      STOPPING_PID.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok();
 
     match &status {
+      _ if stopped_by_launcher => crate::diag::info("game stopped by launcher"),
       Ok(status) if status.success() => crate::diag::info("game exited normally"),
       Ok(status) => crate::diag::error(format!("game exited with status {status}")),
       Err(error) => crate::diag::error(format!("game wait failed: {error}")),
     }
 
-    if !matches!(&status, Ok(status) if status.success()) {
-      if let Some(reason) = detect_launch_failure(&log_path, log_start) {
+    if !stopped_by_launcher && !matches!(&status, Ok(status) if status.success()) {
+      let exit_code = status.as_ref().ok().and_then(|status| status.code());
+      if let Some(reason) = detect_launch_failure(&log_path, log_start, exit_code) {
         crate::diag::error(format!("game failed: {reason}"));
         let _ = app_handle.emit("game-failed", reason);
       }
@@ -489,9 +614,7 @@ fn launch_game(
 
 /// Restricted charset: server ids end up in a hosts file line.
 pub(crate) fn valid_server_id(value: &str) -> bool {
-  !value.is_empty()
-    && value.len() <= 32
-    && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+  crate::common::valid_server_id(value)
 }
 
 /// Redacts credentials from logged launch arguments.
@@ -702,6 +825,8 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   let target = resolve_target(app, &game_dir, server).await?;
   let runtime = &target.runtime;
   let server = Some(target.server.as_str());
+  let server_game = crate::common::server_game_dir(&game_dir, &target.server);
+  fs::create_dir_all(&server_game).map_err(|e| e.to_string())?;
   let paths = RuntimePaths::new(&game_dir, runtime);
 
   crate::diag::info(format!(
@@ -727,6 +852,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
     let content = sync_content(app, &game_dir, server, &target.runtime.minecraft, job, &sink, 36.0, 40.0).await?;
     install_assets(app, &game_dir, &manifest, job, &sink, 40.0, 88.0).await?;
+    crate::common::apply_dev_client_mod(&game_dir, &target.server)?;
     enforce_client_mod(&game_dir, &target, &content)?;
 
     emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
@@ -738,7 +864,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
     let mods: Vec<PathBuf> = content_mods(&content, &target.server, &target.runtime.minecraft)
       .iter()
-      .map(|file| game_dir.join(&file.path))
+      .map(|file| server_game.join(&file.path))
       .collect();
 
     (manifest, loader, java, mods)
@@ -752,7 +878,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   // The game authenticates against our Yggdrasil session endpoint.
   let game = crate::auth::request_game_session().await?;
 
-  let (attest_url, attest_token) = crate::commands::attest::start(nickname, server)?;
+  let (attest_url, attest_token) = crate::commands::attest::start(app, nickname, server)?;
 
   let result = launch_game(
     app,
@@ -777,4 +903,43 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   }
 
   result
+}
+
+
+#[cfg(test)]
+mod tests {
+  use super::{classify_launch_failure, LaunchFailureKind};
+
+  #[test]
+  fn maps_launch_failure_logs_to_actionable_kinds() {
+    assert_eq!(
+      classify_launch_failure("java.lang.OutOfMemoryError: Java heap space"),
+      Some(LaunchFailureKind::OutOfMemory)
+    );
+    assert_eq!(
+      classify_launch_failure("java.lang.UnsupportedClassVersionError: class file version 65.0"),
+      Some(LaunchFailureKind::JavaVersion)
+    );
+    assert_eq!(
+      classify_launch_failure("net.fabricmc.loader.impl.FormattedException: Mod resolution encountered an incompatible mod set"),
+      Some(LaunchFailureKind::ModConflict)
+    );
+    assert_eq!(
+      classify_launch_failure("org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: boom"),
+      Some(LaunchFailureKind::ModConflict)
+    );
+    assert_eq!(
+      classify_launch_failure("java.util.zip.ZipException: zip END header not found"),
+      Some(LaunchFailureKind::CorruptFiles)
+    );
+    assert_eq!(
+      classify_launch_failure("Unrecognized option: --bad-flag"),
+      Some(LaunchFailureKind::JvmOption)
+    );
+    assert_eq!(
+      classify_launch_failure("Failed to verify username!"),
+      Some(LaunchFailureKind::AuthSession)
+    );
+    assert_eq!(classify_launch_failure("ordinary startup log"), None);
+  }
 }

@@ -1,9 +1,11 @@
 import { Button } from "../../../ui/button"
 import { TextField, TextFieldInput, TextFieldLabel } from "../../../ui/text-field"
 import { Separator } from "../../../ui/separator"
-import { JSX, Show, Switch, Match } from "solid-js"
+import { createMemo, JSX, onCleanup, onMount, Show, Switch, Match } from "solid-js"
 import { useCtx } from "@reatom/npm-solid-js"
 import { $auth, $authState, type BasicAuthMsg } from "../models/auth.model"
+import { $qr } from "../models/qr.model"
+import { encode } from "uqr"
 import { Message } from "../../../ui/message"
 import { BASE_BACKGROUND_IMG } from "../../../const"
 import { Background } from "../../../ui/background"
@@ -172,23 +174,91 @@ const AuthBasicForm = () => {
   )
 }
 
-const AuthMethodPlaceholder = (props: {
-  title: string;
-  description: string;
-  children: JSX.Element;
-}) => {
-  const ctx = useCtx();
+const QrMatrix = (props: { text: string }) => {
+  const matrix = createMemo(() => {
+    const { data } = encode(props.text, { ecc: "M", border: 2 })
+    let path = ""
+    for (let y = 0; y < data.length; y += 1) {
+      for (let x = 0; x < data.length; x += 1) {
+        if (data[y]?.[x]) path += `M${x} ${y}h1v1h-1z`
+      }
+    }
+    return { size: data.length, path }
+  })
+
+  return (
+    <svg
+      viewBox={`0 0 ${matrix().size} ${matrix().size}`}
+      class="size-full"
+      shape-rendering="crispEdges"
+      role="img"
+      aria-label={m.auth_qr_title()}
+    >
+      <rect width={matrix().size} height={matrix().size} fill="#fff" />
+      <path d={matrix().path} fill="#000" />
+    </svg>
+  )
+}
+
+const AuthQR = () => {
+  const ctx = useCtx()
+  const status = useAtomAccessor($qr.status)
+  const url = useAtomAccessor($qr.url)
+
+  onMount(() => {
+    $qr.start(ctx)
+  })
+
+  onCleanup(() => {
+    $qr.cancel(ctx)
+  })
+
+  const hasQr = () => status() === "pending" && Boolean(url())
 
   return (
     <div class="flex flex-col items-center gap-6 w-full">
       <p class="text-white text-2xl font-semibold leading-6 text-center">
-        {props.title}
+        {m.auth_qr_title()}
       </p>
       <div class="flex flex-col items-center gap-4 w-2/3">
-        {props.children}
+        <div
+          class="flex size-52 items-center justify-center rounded-2xl"
+          classList={{
+            "bg-white p-2": hasQr(),
+            "border border-dashed border-white/25 bg-white/5 p-4 text-center": !hasQr(),
+          }}
+        >
+          <Show
+            when={hasQr() ? url() : null}
+            fallback={(
+              <span class="text-neutral-400 text-sm leading-5">
+                {status() === "loading"
+                  ? m.auth_qr_loading()
+                  : status() === "expired"
+                    ? m.auth_qr_expired()
+                    : m.auth_qr_error()}
+              </span>
+            )}
+          >
+            {(value) => <QrMatrix text={value()} />}
+          </Show>
+        </div>
         <p class="text-neutral-400 text-sm leading-5 text-center">
-          {props.description}
+          {m.auth_qr_hint()}
         </p>
+        <Show when={status() === "pending"}>
+          <p class="text-sm text-neutral-300 text-center">{m.auth_qr_waiting()}</p>
+        </Show>
+        <Show when={status() === "expired" || status() === "error"}>
+          <Button
+            type="button"
+            variant="success"
+            class="w-full font-semibold"
+            onClick={() => $qr.start(ctx)}
+          >
+            {m.auth_qr_refresh()}
+          </Button>
+        </Show>
       </div>
       <Button
         type="button"
@@ -201,14 +271,6 @@ const AuthMethodPlaceholder = (props: {
     </div>
   )
 }
-
-const AuthQR = () => (
-  <AuthMethodPlaceholder title={m.auth_qr_title()} description={m.auth_qr_soon()}>
-    <div class="w-36 h-36 bg-white/5 border border-dashed border-white/25 rounded-xl flex items-center justify-center">
-      <span class="text-neutral-500 text-sm font-semibold tracking-widest">QR</span>
-    </div>
-  </AuthMethodPlaceholder>
-)
 
 export const Auth = () => {
   const variant = useAtomAccessor($authState.variant)

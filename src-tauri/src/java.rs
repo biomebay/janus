@@ -78,7 +78,7 @@ fn binary_name() -> &'static str {
 }
 
 fn managed_root(game_dir: &Path, major: u32) -> PathBuf {
-  game_dir.join("java").join(format!("jre{major}"))
+  crate::common::shared_java_dir(game_dir).join(format!("jre{major}"))
 }
 
 fn managed_binary(root: &Path) -> PathBuf {
@@ -179,7 +179,7 @@ async fn install_archive(
   checksum: &str,
   name: &str,
 ) -> Result<PathBuf, String> {
-  let java_dir = game_dir.join("java");
+  let java_dir = crate::common::shared_java_dir(game_dir);
   fs::create_dir_all(&java_dir).map_err(|e| e.to_string())?;
 
   let archive = java_dir.join(format!(".download-{}", name.replace(['/', '\\'], "_")));
@@ -314,7 +314,7 @@ mod tests {
   fn jre_root_is_keyed_by_major() {
     let root = managed_root(std::path::Path::new("/games"), 21);
 
-    assert_eq!(root, std::path::Path::new("/games/java/jre21"));
+    assert_eq!(root, std::path::Path::new("/games/shared/java/jre21"));
     assert!(managed_binary(&root).ends_with(if cfg!(windows) {
       std::path::Path::new("bin/java.exe")
     } else if cfg!(target_os = "macos") {

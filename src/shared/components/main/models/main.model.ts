@@ -346,7 +346,7 @@ export const $game = atom(null, "game").pipe(
       })
 
       listenEvent<string>("game-failed", (error) => {
-        toast.error(error)
+        toast.error(error, { duration: 10_000 })
       })
 
       listenEvent<number>("game-exited", () => {
@@ -525,8 +525,9 @@ export const $content = atom(null, "content").pipe(
   withAssign((_, name) => ({
     bundles: atom<Record<string, BundleState>>({}, `${name}.bundles`),
     check: reatomAsync(async (ctx) => {
+      const server = ctx.get($playTarget)
       const data = await ctx.schedule(() =>
-        invoke<{ bundles: Record<string, BundleState> }>("content_overview")
+        invoke<{ bundles: Record<string, BundleState> }>("content_overview", { server })
       )
 
       const bundles = data?.bundles ?? {}

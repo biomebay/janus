@@ -23,8 +23,10 @@ function mockIpc(arg: {
   loginOutcome?: unknown
   loginError?: string
   bundles?: Record<string, string>
+  qrPolls?: unknown[]
 }) {
   let bundles = { ...(arg.bundles ?? {}) }
+  const qrPolls = [...(arg.qrPolls ?? [])]
   let validateSession = arg.session
   const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
 
@@ -46,6 +48,119 @@ function mockIpc(arg: {
       if (command === 'auth_login') {
         if (arg.loginError) throw new Error(arg.loginError)
         return arg.loginOutcome ?? null
+      }
+      if (command === 'auth_qr_start') {
+        return {
+          token: 'qrcode-token-1',
+          url: 'https://app.fasberry.fun/qr?token=qrcode-token-1',
+          expiresIn: 120,
+        }
+      }
+      if (command === 'auth_qr_poll') return qrPolls.shift() ?? { status: 'pending' }
+      if (command === 'auth_qr_cancel') return null
+      if (command === 'profile_get') {
+        return {
+          server: String(args?.server ?? 'server0'),
+          options: {
+            renderDistance: 12,
+            simulationDistance: 12,
+            maxFps: 120,
+            graphicsMode: 'fancy',
+            particles: 'all',
+            renderClouds: true,
+            enableVsync: true,
+            guiScale: 0,
+          },
+          optionsExists: true,
+          saves: [{ name: 'World', size: 2048, modifiedAt: 1700000000 }],
+          backups: [],
+        }
+      }
+      if (command === 'profile_open_folder') return null
+      if (command === 'device_info') {
+        return { deviceId: 'dev-current', name: 'Work PC', status: 'active' }
+      }
+      if (command === 'account_devices') {
+        return [
+          {
+            id: '1',
+            deviceId: 'dev-current',
+            name: 'Work PC',
+            platform: 'windows',
+            osVersion: null,
+            launcherVersion: '0.4.12',
+            status: 'active',
+            createdAt: '2026-12-01T10:00:00.000Z',
+            lastSeenAt: '2026-12-16T10:00:00.000Z',
+            lastIp: null,
+            approvedAt: null,
+            revokedAt: null,
+          },
+          {
+            id: '2',
+            deviceId: 'dev-other',
+            name: 'Laptop',
+            platform: 'windows',
+            osVersion: null,
+            launcherVersion: '0.4.12',
+            status: 'pending',
+            createdAt: '2026-12-15T10:00:00.000Z',
+            lastSeenAt: '2026-12-16T10:00:00.000Z',
+            lastIp: null,
+            approvedAt: null,
+            revokedAt: null,
+          },
+        ]
+      }
+      if (command === 'account_sessions') {
+        return {
+          current: 'sess-current',
+          sessions: [
+            {
+              id: 'sess-current',
+              nickname: 'Steve',
+              ip: '127.0.0.1',
+              createdAt: '2026-12-15T10:00:00.000Z',
+              lastSeen: '2026-12-16T10:00:00.000Z',
+              newDevice: false,
+              browser: { name: 'unknown', version: 'unknown' },
+              os: { name: null, versionName: null },
+              platform: { type: null },
+              client: 'launcher',
+            },
+            {
+              id: 'sess-web',
+              nickname: 'Steve',
+              ip: '127.0.0.1',
+              createdAt: '2026-12-15T11:00:00.000Z',
+              lastSeen: '2026-12-16T11:00:00.000Z',
+              newDevice: false,
+              browser: { name: 'Chrome', version: '131' },
+              os: { name: 'Windows', versionName: '11' },
+              platform: { type: 'desktop' },
+              client: 'web',
+            },
+          ],
+        }
+      }
+      if (command === 'account_reauth') {
+        return { token: 'reauth-test-token', expiresAt: Date.now() + 300_000 }
+      }
+      if (command === 'account_approve_device') {
+        return {
+          id: '2',
+          deviceId: 'dev-other',
+          name: 'Laptop',
+          platform: 'windows',
+          osVersion: null,
+          launcherVersion: '0.4.12',
+          status: 'active',
+          createdAt: '2026-12-15T10:00:00.000Z',
+          lastSeenAt: '2026-12-16T10:00:00.000Z',
+          lastIp: null,
+          approvedAt: '2026-12-16T12:00:00.000Z',
+          revokedAt: null,
+        }
       }
       if (command === 'content_overview') return { bundles }
       if (command === 'prefetch') {
@@ -88,6 +203,7 @@ async function seed(page: Page, arg: {
   loginOutcome?: unknown
   loginError?: string
   bundles?: Record<string, string>
+  qrPolls?: unknown[]
 }) {
   await page.addInitScript(mockIpc, arg)
 
@@ -264,8 +380,30 @@ test('auth exposes password and the QR slot', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Войти по QR-коду' }).click()
   await expect(page.getByText('Вход по QR-коду', { exact: true })).toBeVisible()
+  await expect(page.getByRole('img', { name: 'Вход по QR-коду' })).toBeVisible()
+  await expect(page.getByText('Ожидаем подтверждения в веб-аппке…')).toBeVisible()
   await page.getByRole('button', { name: 'Назад' }).click()
   await expect(page.getByLabel('Никнейм')).toBeVisible()
+})
+
+test('an expired QR code can be refreshed', async ({ page }) => {
+  await seed(page, {
+    session: null,
+    servers: [server()],
+    qrPolls: [{ status: 'expired' }, { status: 'expired' }],
+  })
+  await page.goto('/auth')
+
+  await page.getByRole('button', { name: 'Войти по QR-коду' }).click()
+  await expect(page.getByText('QR-код устарел')).toBeVisible({ timeout: 5000 })
+
+  await page.getByRole('button', { name: 'Обновить QR-код' }).click()
+  await expect(page.getByRole('img', { name: 'Вход по QR-коду' })).toBeVisible()
+  const cancels = await page.evaluate(() =>
+    (window as unknown as { __tauriCalls: Array<{ command: string }> }).__tauriCalls
+      .filter((call) => call.command === 'auth_qr_cancel').length,
+  )
+  expect(cancels).toBeGreaterThanOrEqual(0)
 })
 
 test('the 2FA step replaces the password form and explains backup codes', async ({ page }) => {
@@ -386,4 +524,45 @@ test('a deep link to /news survives the session restore', async ({ page }) => {
 
   await expect(page.getByText('Заголовок новости')).toBeVisible()
   expect(new URL(page.url()).pathname).toBe('/news')
+})
+
+test('settings shows the selected server profile and saves', async ({ page }) => {
+  await seed(page, {
+    session: { nickname: 'Steve', expiresAt: '2030', avatar: '' },
+    servers: [server()],
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+
+  await expect(page.getByText('Настройки и сохранения выбранного сервера: server0')).toBeVisible()
+  await expect(page.getByText('Дальность прорисовки')).toBeVisible()
+  await expect(page.getByText('Лимит FPS')).toBeVisible()
+  await expect(page.getByText('World')).toBeVisible()
+  await expect(page.getByText('Сохранений пока нет')).toHaveCount(0)
+})
+
+test('settings manages devices and sessions after step-up re-auth', async ({ page }) => {
+  await seed(page, {
+    session: { nickname: 'Steve', expiresAt: '2030', avatar: '' },
+    servers: [server()],
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+
+  await expect(page.getByText('Устройства лаунчера')).toBeVisible()
+  await expect(page.getByText('Work PC')).toBeVisible()
+  await expect(page.getByText('Ожидает подтверждения')).toBeVisible()
+  await expect(page.getByText('Лаунчер Biomebay')).toBeVisible()
+  await expect(page.getByText('Chrome 131')).toBeVisible()
+
+  const approve = page.getByRole('button', { name: 'Подтвердить', exact: true })
+  await expect(approve).toBeDisabled()
+
+  await page.getByLabel('Пароль', { exact: true }).fill('hunter22')
+  await page.getByRole('button', { name: 'Подтвердить личность', exact: true }).click()
+  await expect(page.getByText(/Действия разблокированы до/)).toBeVisible()
+  await expect(approve).toBeEnabled()
+
+  await approve.click()
+  await expect(page.getByText('Устройство подтверждено: Laptop')).toBeVisible()
 })

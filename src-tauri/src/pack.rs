@@ -57,8 +57,9 @@ pub(crate) struct FileInfo {
   pub url: String,
 }
 
-fn resources_dir() -> PathBuf {
-  get_game_dir().join("resourcepacks")
+fn resources_dir(server: Option<&str>) -> PathBuf {
+  let root = get_game_dir();
+  crate::common::server_game_dir(&root, crate::common::layout_server(server)).join("resourcepacks")
 }
 
 /// Per-server packs are `<server>.zip`; the base pack keeps its old name.
@@ -69,13 +70,15 @@ fn pack_name(server: Option<&str>) -> String {
   }
 }
 
-fn meta_path(name: &str) -> PathBuf {
+fn meta_path(server: Option<&str>, name: &str) -> PathBuf {
+  let root = get_game_dir();
+  let state_dir = crate::common::server_state_dir(&root, crate::common::layout_server(server));
   let stem = name.strip_suffix(".zip").unwrap_or(name);
 
   if stem == "generated" {
-    resources_dir().join("pack.meta.json")
+    state_dir.join("pack.meta.json")
   } else {
-    resources_dir().join(format!("pack.meta.{stem}.json"))
+    state_dir.join(format!("pack.meta.{stem}.json"))
   }
 }
 
@@ -154,7 +157,7 @@ async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(S
 
 /// Registers the installed pack in `options.txt`.
 pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
-  let dir = resources_dir();
+  let dir = resources_dir(server);
   let preferred = pack_name(server);
 
   let name = if dir.join(&preferred).is_file() {
@@ -165,7 +168,9 @@ pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
     return Ok(());
   };
 
-  let options_path = get_game_dir().join("options.txt");
+  let root = get_game_dir();
+  let game_dir = crate::common::server_game_dir(&root, crate::common::layout_server(server));
+  let options_path = game_dir.join("options.txt");
   let content = fs::read_to_string(&options_path).unwrap_or_default();
   let enabled = options_line(&name);
 
@@ -184,19 +189,25 @@ pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
     lines.push(enabled);
   }
 
+  if let Some(parent) = options_path.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+
   fs::write(&options_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())
 }
 
 /// Records pack meta after content sync so `pack_check` does not report it outdated.
 pub async fn adopt_synced_pack(app: &AppHandle, server: Option<&str>) -> Result<(), String> {
   let (name, remote) = resolve_remote_meta(app, server).await?;
-  let target = resources_dir().join(&name);
+  let target = resources_dir(server).join(&name);
 
   if !target.is_file() || !verify_sha256(&target, &remote.sha256) {
     return Ok(());
   }
 
-  if read_meta(&meta_path(&name)).is_some_and(|installed| installed.sha256 == remote.sha256) {
+  let meta_path = meta_path(server, &name);
+
+  if read_meta(&meta_path).is_some_and(|installed| installed.sha256 == remote.sha256) {
     return Ok(());
   }
 
@@ -206,8 +217,12 @@ pub async fn adopt_synced_pack(app: &AppHandle, server: Option<&str>) -> Result<
     .ok()
     .map(|elapsed| elapsed.as_secs());
 
+  if let Some(parent) = meta_path.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+
   fs::write(
-    meta_path(&name),
+    meta_path,
     serde_json::to_string(&meta).map_err(|e| e.to_string())?,
   )
   .map_err(|e| e.to_string())
@@ -220,9 +235,9 @@ pub async fn pack_check(app: AppHandle, server: Option<String>) -> Result<PackCh
     .filter(|value| crate::commands::valid_server_id(value));
 
   let (name, remote) = resolve_remote_meta(&app, server.as_deref()).await?;
-  let target = resources_dir().join(&name);
+  let target = resources_dir(server.as_deref()).join(&name);
 
-  let installed = read_meta(&meta_path(&name))
+  let installed = read_meta(&meta_path(server.as_deref(), &name))
     .filter(|meta| verify_sha256(&target, &meta.sha256));
 
   match installed {
@@ -284,8 +299,8 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
   }
 
   let (name, remote) = resolve_remote_meta(&app, server.as_deref()).await?;
-  let target = resources_dir().join(&name);
-  let dir = resources_dir();
+  let dir = resources_dir(server.as_deref());
+  let target = dir.join(&name);
   fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
   // Download beside the target and swap only after the hash matches.
@@ -334,8 +349,13 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
     .ok()
     .map(|elapsed| elapsed.as_secs());
 
+  let meta_path = meta_path(server.as_deref(), &name);
+  if let Some(parent) = meta_path.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+
   fs::write(
-    meta_path(&name),
+    meta_path,
     serde_json::to_string(&meta).map_err(|e| e.to_string())?,
   )
   .map_err(|e| e.to_string())?;

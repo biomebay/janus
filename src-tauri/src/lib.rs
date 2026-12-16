@@ -335,6 +335,7 @@ pub fn run() {
     .plugin(tauri_plugin_updater::Builder::new().build())
     .setup(|app| {
       crate::common::set_version(app.package_info().version.to_string());
+      crate::common::migrate_legacy_layout();
 
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -363,6 +364,9 @@ pub fn run() {
       auth::auth_login_2fa,
       auth::auth_validate,
       auth::auth_logout,
+      auth::auth_qr_start,
+      auth::auth_qr_poll,
+      auth::auth_qr_cancel,
       auth::device_info,
       commands::play_action,
       commands::prefetch,
@@ -371,6 +375,22 @@ pub fn run() {
       commands::content_overview,
       commands::disk_usage,
       commands::cleanup_content,
+      commands::repair_server,
+      commands::rollback_server,
+      commands::diagnostics_export,
+      commands::account_devices,
+      commands::account_sessions,
+      commands::account_reauth,
+      commands::account_approve_device,
+      commands::account_revoke_device,
+      commands::account_revoke_session,
+      commands::account_revoke_all_sessions,
+      commands::profile_get,
+      commands::profile_save,
+      commands::profile_reset,
+      commands::profile_open_folder,
+      commands::profile_backup_saves,
+      commands::profile_restore_saves,
       commands::game_status,
       commands::kill_game,
       commands::cancel_play,

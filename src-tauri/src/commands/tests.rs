@@ -120,6 +120,7 @@ fn only_versioned_mods_are_added_explicitly() {
       content_file("content/mods/1.20.1/lobby/hud.jar", Some("server:lobby"), &["1.20.1"]),
     ],
     bundles: Default::default(),
+    min_client_version: None,
   };
 
   let mods = content_mods(&manifest, "bisquite", "1.20.1");
@@ -140,8 +141,9 @@ fn only_versioned_mods_are_added_explicitly() {
 fn client_mod_gate_requires_a_build_for_the_runtime_version() {
   let game_dir = std::env::temp_dir().join(format!("janus-client-mod-{}", std::process::id()));
   let _ = std::fs::remove_dir_all(&game_dir);
-  std::fs::create_dir_all(game_dir.join("mods")).unwrap();
-  std::fs::write(game_dir.join("mods/biomebay-client-1.20.4.jar"), b"jar").unwrap();
+  let server_mods = crate::common::server_game_dir(&game_dir, "lobby").join("mods");
+  std::fs::create_dir_all(&server_mods).unwrap();
+  std::fs::write(server_mods.join("biomebay-client-1.20.4.jar"), b"jar").unwrap();
 
   let target = |minecraft: &str| PlayTarget {
     server: "lobby".to_string(),
@@ -164,6 +166,7 @@ fn client_mod_gate_requires_a_build_for_the_runtime_version() {
       minecraft: vec!["1.20.4".to_string()],
     }],
     bundles: Default::default(),
+    min_client_version: None,
   };
 
   assert!(enforce_client_mod(&game_dir, &target("1.20.4"), &manifest).is_ok());
@@ -172,7 +175,7 @@ fn client_mod_gate_requires_a_build_for_the_runtime_version() {
   assert!(error.contains("1.20.1"), "{error}");
 
   // fabric-api alone must not satisfy `client_mod: required`.
-  std::fs::write(game_dir.join("mods/fabric-api-0.92.1.jar"), b"jar").unwrap();
+  std::fs::write(server_mods.join("fabric-api-0.92.1.jar"), b"jar").unwrap();
   let only_api = ContentManifest {
     files: vec![ContentFile {
       path: "mods/fabric-api-0.92.1.jar".to_string(),
@@ -182,6 +185,7 @@ fn client_mod_gate_requires_a_build_for_the_runtime_version() {
       minecraft: vec!["1.20.4".to_string()],
     }],
     bundles: Default::default(),
+    min_client_version: None,
   };
   assert!(enforce_client_mod(&game_dir, &target("1.20.4"), &only_api).is_err());
 
@@ -190,9 +194,9 @@ fn client_mod_gate_requires_a_build_for_the_runtime_version() {
 
 #[test]
 fn bundle_version_prefers_the_server_and_version() {
-  let mut manifest = ContentManifest { files: Vec::new(), bundles: Default::default() };
-  manifest.bundles.insert("base:1.20.1".to_string(), BundleInfo { version: "base-v".to_string(), files: Vec::new() });
-  manifest.bundles.insert("server:bisquite:1.20.1".to_string(), BundleInfo { version: "bisquite-v".to_string(), files: Vec::new() });
+  let mut manifest = ContentManifest { files: Vec::new(), bundles: Default::default(), min_client_version: None };
+  manifest.bundles.insert("base:1.20.1".to_string(), BundleInfo { version: "base-v".to_string(), files: Vec::new(), min_client_version: None });
+  manifest.bundles.insert("server:bisquite:1.20.1".to_string(), BundleInfo { version: "bisquite-v".to_string(), files: Vec::new(), min_client_version: None });
 
   assert_eq!(
     content_bundle_version(&manifest, Some("bisquite"), "1.20.1").as_deref(),
@@ -213,7 +217,7 @@ fn classpath_contains_only_the_runtime_libraries() {
   let stray = "net/example/stray/2.0/stray-2.0.jar";
 
   for relative in [wanted, stray] {
-    let path = game_dir.join("libraries").join(relative);
+    let path = crate::common::shared_libraries_dir(&game_dir).join(relative);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, b"jar").unwrap();
   }
@@ -300,4 +304,57 @@ fn ticket_must_be_base32() {
   assert!(!valid_ticket(&TICKET.replace('c', "1")));
   assert!(!valid_ticket(&TICKET.replace('c', "8")));
   assert!(!valid_ticket(""));
+}
+
+#[test]
+fn client_mod_min_version_blocks_an_outdated_jar() {
+  let game_dir = std::env::temp_dir().join(format!("janus-client-min-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&game_dir);
+  let server_mods = crate::common::server_game_dir(&game_dir, "lobby").join("mods");
+  std::fs::create_dir_all(&server_mods).unwrap();
+  std::fs::write(server_mods.join("biomebay-client-1.5.0.jar"), b"jar").unwrap();
+
+  let target = PlayTarget {
+    server: "lobby".to_string(),
+    runtime: RuntimeDescriptor {
+      minecraft: "1.20.1".to_string(),
+      loader: "fabric".to_string(),
+      loader_version: Some("0.16.14".to_string()),
+      java_major: 17,
+    },
+    pack: None,
+    client_mod: "required".to_string(),
+  };
+
+  let mut manifest = ContentManifest {
+    files: vec![ContentFile {
+      path: "mods/biomebay-client-1.5.0.jar".to_string(),
+      hash: String::new(),
+      url: String::new(),
+      bundle: Some("base".to_string()),
+      minecraft: vec!["1.20.1".to_string()],
+    }],
+    bundles: Default::default(),
+    min_client_version: Some("1.6.0".to_string()),
+  };
+
+  let error = enforce_client_mod(&game_dir, &target, &manifest).unwrap_err();
+  assert!(error.contains("1.5.0"), "{error}");
+  assert!(error.contains("1.6.0"), "{error}");
+
+  manifest.min_client_version = Some("1.5.0".to_string());
+  assert!(enforce_client_mod(&game_dir, &target, &manifest).is_ok());
+
+  manifest.min_client_version = None;
+  manifest.bundles.insert(
+    "server:lobby:1.20.1".to_string(),
+    BundleInfo {
+      version: "v".to_string(),
+      files: Vec::new(),
+      min_client_version: Some("1.5.1".to_string()),
+    },
+  );
+  assert!(enforce_client_mod(&game_dir, &target, &manifest).is_err());
+
+  let _ = std::fs::remove_dir_all(&game_dir);
 }

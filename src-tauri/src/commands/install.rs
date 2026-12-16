@@ -142,7 +142,7 @@ pub(super) async fn install_client(
 }
 
 fn version_cache_path(game_dir: &Path) -> PathBuf {
-  game_dir.join("logs").join("versions.cache.json")
+  crate::common::state_dir(game_dir).join("versions.cache.json")
 }
 
 async fn fetch_version_index(app: &AppHandle, game_dir: &Path, job: Job) -> Result<VersionIndex, String> {
@@ -253,7 +253,7 @@ pub(super) async fn install_loader(
     );
 
     let Some(relative) = maven_path(&library.name) else { continue };
-    let path = game_dir.join("libraries").join(&relative);
+    let path = crate::common::shared_libraries_dir(game_dir).join(&relative);
 
     if path.exists() {
       continue;
@@ -269,8 +269,7 @@ pub(super) async fn install_loader(
 }
 
 pub(super) async fn install_authlib(app: &AppHandle, game_dir: &Path, job: Job) -> Result<PathBuf, String> {
-  let relative = format!("libraries/authlib-injector-{AUTHLIB_VERSION}.jar");
-  let path = game_dir.join(&relative);
+  let path = crate::common::shared_libraries_dir(game_dir).join(format!("authlib-injector-{AUTHLIB_VERSION}.jar"));
 
   if path.is_file() {
     // Never load a local jar just because it has the expected name.
@@ -308,14 +307,14 @@ pub(super) async fn install_libraries(
   for library in manifest.libraries.iter().filter(|library| library_allowed(library)) {
     if let Some(artifact) = &library.downloads.artifact {
       if let Some(relative) = artifact_path(library, artifact) {
-        let path = game_dir.join("libraries").join(&relative);
+        let path = crate::common::shared_libraries_dir(game_dir).join(&relative);
         jars.push((artifact.url.clone(), path, artifact.sha1.clone()));
       }
     }
 
     if let Some(native) = native_artifact(library) {
       if let Some(relative) = artifact_path(library, native) {
-        let path = game_dir.join("libraries").join(&relative);
+        let path = crate::common::shared_libraries_dir(game_dir).join(&relative);
         natives.push((native.url.clone(), path, library.name.clone(), native.sha1.clone()));
       }
     }
@@ -423,7 +422,9 @@ pub(super) async fn install_assets(
     ));
   }
 
-  let index_path = game_dir.join("assets/indexes").join(format!("{}.json", index.id));
+  let index_path = crate::common::shared_assets_dir(game_dir)
+    .join("indexes")
+    .join(format!("{}.json", index.id));
 
   // Asset index is immutable per version; reuse the cached copy on hash match.
   let cached = index_path.is_file()
@@ -475,7 +476,10 @@ pub(super) async fn install_assets(
       ));
     }
 
-    let path = game_dir.join("assets/objects").join(&object.hash[..2]).join(&object.hash);
+    let path = crate::common::shared_assets_dir(game_dir)
+      .join("objects")
+      .join(&object.hash[..2])
+      .join(&object.hash);
 
     if path.is_file() {
       done += 1;
@@ -496,7 +500,10 @@ pub(super) async fn install_assets(
 
   let mut downloads = futures_util::stream::iter(pending.into_iter().map(|hash| async move {
     let prefix = &hash[..2];
-    let path = game_dir.join("assets/objects").join(prefix).join(&hash);
+    let path = crate::common::shared_assets_dir(game_dir)
+      .join("objects")
+      .join(prefix)
+      .join(&hash);
 
     // CDN paths use the full hash; disk keeps the classic prefix/hash layout.
     let url = format!("https://resources.download.minecraft.net/{prefix}/{hash}");
@@ -547,7 +554,7 @@ pub(super) fn build_classpath(
       return Ok(());
     }
 
-    let path = game_dir.join("libraries").join(&relative);
+    let path = crate::common::shared_libraries_dir(game_dir).join(&relative);
 
     if !path.is_file() {
       return Err(format!(

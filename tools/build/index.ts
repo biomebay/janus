@@ -7,7 +7,7 @@ import { publish } from "./publish/s3";
 import { buildMacos } from "./targets/macos";
 import { buildWindows } from "./targets/windows";
 import { MAX_ARTIFACT_AGE_HOURS, artifactSince, collectArtifacts } from "./artifacts";
-import { resolveUpdater } from "./updater";
+import { resolveUpdater, resolveWindowsSigning } from "./updater";
 
 const { values } = parseArgs({
   args: Bun.argv.slice(2),
@@ -125,6 +125,8 @@ const updater = resolveUpdater({ channel });
 
 const allowUnsigned = process.env.ALLOW_UNSIGNED_RELEASE === "true";
 
+const windowsSigning = resolveWindowsSigning();
+
 if (shouldPublish && !updater) {
   if (channel === "prod" && !allowUnsigned) {
     throw new Error(
@@ -134,6 +136,21 @@ if (shouldPublish && !updater) {
   }
 
   console.log("[updater] TAURI_UPDATER_PUBKEY is not set: artifacts stay unsigned and the in-app updater is disabled");
+}
+
+if (target === "windows" && shouldPublish && channel === "prod" && !windowsSigning && !allowUnsigned) {
+  throw new Error(
+    "refusing to publish an unsigned Windows prod release: set WINDOWS_CERTIFICATE_THUMBPRINT " +
+      "(import the PFX first) or ALLOW_UNSIGNED_RELEASE=true to override",
+  );
+}
+
+if (target === "windows" && !publishOnly) {
+  console.log(
+    windowsSigning
+      ? `[signing] Authenticode enabled (${windowsSigning.digestAlgorithm}, ${windowsSigning.timestampUrl})`
+      : "[signing] WINDOWS_CERTIFICATE_THUMBPRINT is not set: building an unsigned Windows installer",
+  );
 }
 
 if (values.api && !values["proxy-host"]) {
