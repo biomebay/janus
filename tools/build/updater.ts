@@ -122,7 +122,7 @@ export function buildEnv(options: BuildOptions): Record<string, string> {
   return env;
 }
 
-/** Rust reads `option_env!("FASBERRY_UPDATER_ENABLED")` to skip checks in plain builds. */
+/** Rust `build.rs` reads this into the generated `UPDATER_ENABLED` constant. */
 export function updaterEnv(options: BuildOptions): Record<string, string> {
   return options.updater ? { FASBERRY_UPDATER_ENABLED: "1" } : {};
 }

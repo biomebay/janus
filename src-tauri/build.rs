@@ -4,15 +4,29 @@ fn main() {
   // `option_env!` alone does not make cargo rebuild a crate when the value
   // changes, so the overrides are written into OUT_DIR and the crate includes
   // the generated file: a changed value now forces a real recompile.
-  println!("cargo:rerun-if-env-changed=API_BASE");
-  println!("cargo:rerun-if-env-changed=PROXY_HOST");
-  println!("cargo:rerun-if-env-changed=UPDATER_ENABLED");
-  println!("cargo:rerun-if-env-changed=VOLUME_URL");
+  for key in [
+    "FASBERRY_API_BASE",
+    "FASBERRY_PROXY_HOST",
+    "FASBERRY_UPDATER_ENABLED",
+    "FASBERRY_VOLUME_URL",
+    "API_BASE",
+    "PROXY_HOST",
+    "UPDATER_ENABLED",
+    "VOLUME_URL",
+  ] {
+    println!("cargo:rerun-if-env-changed={key}");
+  }
 
-  let api = env::var("API_BASE").unwrap_or_default();
-  let proxy = env::var("PROXY_HOST").unwrap_or_default();
-  let updater = env::var("UPDATER_ENABLED").unwrap_or_default();
-  let volume = env::var("VOLUME_URL").unwrap_or_default();
+  let read = |keys: &[&str]| {
+    keys
+      .iter()
+      .find_map(|key| env::var(key).ok().filter(|value| !value.is_empty()))
+      .unwrap_or_default()
+  };
+  let api = read(&["FASBERRY_API_BASE", "API_BASE"]);
+  let proxy = read(&["FASBERRY_PROXY_HOST", "PROXY_HOST"]);
+  let updater = read(&["FASBERRY_UPDATER_ENABLED", "UPDATER_ENABLED"]);
+  let volume = read(&["FASBERRY_VOLUME_URL", "VOLUME_URL"]);
 
   let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set by cargo")).join("build_env.rs");
 
