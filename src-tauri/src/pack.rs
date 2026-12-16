@@ -12,8 +12,47 @@ pub(crate) fn content_manifest_url() -> String {
 const PACK_PREFIX: &str = "resourcepacks/";
 const BASE_PACK: &str = "generated.zip";
 // 1.20.x requires a JSON string array; the object form is 1.21+ only.
-fn options_line(name: &str) -> String {
-  format!(r#"resourcePacks:["file/{name}"]"#)
+fn resource_packs_line(entries: &[String]) -> String {
+  format!(
+    "resourcePacks:{}",
+    serde_json::to_string(entries).unwrap_or_else(|_| "[]".to_string())
+  )
+}
+
+/// Enabled resource-pack entries from `options.txt` (`file/<name>`, `fabric`, ...).
+pub(crate) fn resource_packs(server: Option<&str>) -> Vec<String> {
+  let root = get_game_dir();
+  let game_dir = crate::common::server_game_dir(&root, crate::common::layout_server(server));
+  let content = fs::read_to_string(game_dir.join("options.txt")).unwrap_or_default();
+
+  content
+    .lines()
+    .find_map(|line| line.strip_prefix("resourcePacks:"))
+    .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
+    .unwrap_or_default()
+}
+
+/// Writes the enabled pack list while preserving every other `options.txt` line.
+pub(crate) fn set_resource_packs(server: Option<&str>, entries: &[String]) -> Result<(), String> {
+  let root = get_game_dir();
+  let game_dir = crate::common::server_game_dir(&root, crate::common::layout_server(server));
+  let path = game_dir.join("options.txt");
+  let content = fs::read_to_string(&path).unwrap_or_default();
+  let mut lines: Vec<String> = content
+    .lines()
+    .filter(|line| !line.starts_with("resourcePacks:"))
+    .map(str::to_string)
+    .collect();
+  lines.push(resource_packs_line(entries));
+
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  fs::write(&path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())
+}
+
+pub(crate) fn managed_pack_name(server: Option<&str>) -> String {
+  pack_name(server)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,45 +194,35 @@ async fn resolve_remote_meta(app: &AppHandle, server: Option<&str>) -> Result<(S
   ))
 }
 
-/// Registers the installed pack in `options.txt`.
+/// Registers the managed server pack in `options.txt` without dropping user
+/// packs, `fabric` or `vanilla` entries that are still installed.
 pub fn ensure_pack_enabled(server: Option<&str>) -> Result<(), String> {
   let dir = resources_dir(server);
   let preferred = pack_name(server);
 
-  let name = if dir.join(&preferred).is_file() {
+  let name = if dir.join(&preferred).exists() {
     preferred
-  } else if dir.join(BASE_PACK).is_file() {
+  } else if dir.join(BASE_PACK).exists() {
     BASE_PACK.to_string()
   } else {
     return Ok(());
   };
 
-  let root = get_game_dir();
-  let game_dir = crate::common::server_game_dir(&root, crate::common::layout_server(server));
-  let options_path = game_dir.join("options.txt");
-  let content = fs::read_to_string(&options_path).unwrap_or_default();
-  let enabled = options_line(&name);
-
-  let mut lines: Vec<String> = Vec::with_capacity(content.lines().count() + 1);
-  let mut replaced = false;
-
-  for line in content.lines() {
-    if line.starts_with("resourcePacks:") {
-      replaced = true;
-      lines.push(enabled.clone());
+  let mut entries = resource_packs(server);
+  entries.retain(|entry| {
+    if let Some(file) = entry.strip_prefix("file/") {
+      crate::common::safe_content_path(file) && dir.join(file).exists()
     } else {
-      lines.push(line.to_string());
+      !entry.is_empty()
     }
-  }
-  if !replaced {
-    lines.push(enabled);
+  });
+
+  let managed = format!("file/{name}");
+  if !entries.iter().any(|entry| entry == &managed) {
+    entries.push(managed);
   }
 
-  if let Some(parent) = options_path.parent() {
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-  }
-
-  fs::write(&options_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())
+  set_resource_packs(server, &entries)
 }
 
 /// Records pack meta after content sync so `pack_check` does not report it outdated.
@@ -367,7 +396,7 @@ pub async fn pack_update(app: AppHandle, server: Option<String>) -> Result<PackM
 
 #[cfg(test)]
 mod tests {
-  use super::{options_line, pack_name, replace_file};
+  use super::{pack_name, replace_file, resource_packs_line};
   use std::fs;
   use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -415,7 +444,8 @@ mod tests {
   }
 
   #[test]
-  fn options_line_uses_the_1_20_array_form() {
-    assert_eq!(options_line("bisquite.zip"), r#"resourcePacks:["file/bisquite.zip"]"#);
+  fn resource_packs_line_uses_the_1_20_array_form() {
+    let entries = vec!["fabric".to_string(), "file/bisquite.zip".to_string()];
+    assert_eq!(resource_packs_line(&entries), r#"resourcePacks:["fabric","file/bisquite.zip"]"#);
   }
 }

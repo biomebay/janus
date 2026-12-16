@@ -391,6 +391,8 @@ pub fn run() {
       commands::profile_open_folder,
       commands::profile_backup_saves,
       commands::profile_restore_saves,
+      commands::packs_get,
+      commands::packs_set,
       commands::game_status,
       commands::kill_game,
       commands::cancel_play,

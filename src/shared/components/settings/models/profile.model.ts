@@ -14,7 +14,11 @@ export type ProfileOptions = {
   renderClouds: boolean,
   enableVsync: boolean,
   guiScale: number,
+  fpsDiagnostics: boolean,
 }
+
+export type ProfilePresetName = "performance" | "balanced" | "quality"
+export type ProfilePreset = Omit<ProfileOptions, "fpsDiagnostics">
 
 export type SaveInfo = {
   name: string,
@@ -37,6 +41,21 @@ export type ServerProfile = {
   backups: SaveBackup[],
 }
 
+export type PackItem = {
+  name: string,
+  size: number,
+  isDir: boolean,
+  enabled: boolean,
+  managed: boolean,
+}
+
+export type PacksState = {
+  resourcePacks: PackItem[],
+  shaderPacks: PackItem[],
+  shaderEnabled: boolean,
+  activeShader: string | null,
+}
+
 export const DEFAULT_PROFILE_OPTIONS: ProfileOptions = {
   renderDistance: 12,
   simulationDistance: 12,
@@ -46,6 +65,41 @@ export const DEFAULT_PROFILE_OPTIONS: ProfileOptions = {
   renderClouds: true,
   enableVsync: true,
   guiScale: 0,
+  fpsDiagnostics: false,
+}
+
+/** Presets fill the option fields; FPS diagnostics stays a separate toggle. */
+export const PROFILE_PRESETS: Record<ProfilePresetName, ProfilePreset> = {
+  performance: {
+    renderDistance: 8,
+    simulationDistance: 5,
+    maxFps: 120,
+    graphicsMode: "fast",
+    particles: "minimal",
+    renderClouds: false,
+    enableVsync: false,
+    guiScale: 0,
+  },
+  balanced: {
+    renderDistance: 12,
+    simulationDistance: 12,
+    maxFps: 120,
+    graphicsMode: "fancy",
+    particles: "all",
+    renderClouds: true,
+    enableVsync: true,
+    guiScale: 0,
+  },
+  quality: {
+    renderDistance: 16,
+    simulationDistance: 16,
+    maxFps: 240,
+    graphicsMode: "fabulous",
+    particles: "all",
+    renderClouds: true,
+    enableVsync: true,
+    guiScale: 0,
+  },
 }
 
 type RestoreArg = { server: string, name: string }
@@ -56,10 +110,11 @@ const fail = (error: unknown) => {
 
 const dataAtom = atom<ServerProfile | null>(null, "profile.data")
 const draftAtom = atom<ProfileOptions>({ ...DEFAULT_PROFILE_OPTIONS }, "profile.draft")
+const packsAtom = atom<PacksState | null>(null, "profile.packs")
 
 const applyProfile = (ctx: Parameters<typeof dataAtom>[0], data: ServerProfile) => {
   dataAtom(ctx, data)
-  draftAtom(ctx, data.options)
+  draftAtom(ctx, { ...DEFAULT_PROFILE_OPTIONS, ...data.options })
 }
 
 /** Per-server options, saves and backups. */
@@ -67,6 +122,7 @@ export const $profile = atom(null, "profile").pipe(
   withAssign((_, name) => ({
     data: dataAtom,
     draft: draftAtom,
+    packs: packsAtom,
     updateDraft: action((ctx, patch: Partial<ProfileOptions>) => {
       draftAtom(ctx, { ...ctx.get(draftAtom), ...patch })
     }, `${name}.updateDraft`),
@@ -122,6 +178,28 @@ export const $profile = atom(null, "profile").pipe(
     }, {
       name: `${name}.restoreSaves`,
       onReject: (_ctx, error) => fail(error),
+    }).pipe(withStatusesAtom()),
+    fetchPacks: reatomAsync(async (ctx, server: string) => {
+      const data = await ctx.schedule(() => invoke<PacksState>("packs_get", { server }))
+      packsAtom(ctx, data)
+      return data
+    }, {
+      name: `${name}.fetchPacks`,
+      onReject: (_ctx, error) => toast.error(m.profile_packs_error({ error: String(error) })),
+    }).pipe(withStatusesAtom()),
+    savePacks: reatomAsync(async (ctx, arg: {
+      server: string,
+      resourcePacks: string[],
+      shaderPack: string | null,
+      shaderEnabled: boolean,
+    }) => {
+      const data = await ctx.schedule(() => invoke<PacksState>("packs_set", arg))
+      packsAtom(ctx, data)
+      toast.success(m.profile_packs_saved())
+      return data
+    }, {
+      name: `${name}.savePacks`,
+      onReject: (_ctx, error) => toast.error(m.profile_packs_error({ error: String(error) })),
     }).pipe(withStatusesAtom()),
   }))
 )

@@ -70,6 +70,24 @@ pub async fn http_get(url: &str) -> Result<reqwest::Response, String> {
     .map_err(|e| crate::diag::describe_reqwest(url, &e))
 }
 
+/// Resumes an interrupted download when the server supports Range requests.
+pub async fn http_get_range(url: &str, offset: u64) -> Result<reqwest::Response, String> {
+  let mut request = http_client()?
+    .get(url)
+    .header("Range", format!("bytes={offset}-"));
+
+  if needs_auth(url) {
+    if let Some(token) = crate::auth::load_token() {
+      request = request.header("Authorization", format!("Bearer {token}"));
+    }
+  }
+
+  request
+    .send()
+    .await
+    .map_err(|e| crate::diag::describe_reqwest(url, &e))
+}
+
 #[cfg(test)]
 mod tests {
   use super::{api_base, needs_auth, volume_base};

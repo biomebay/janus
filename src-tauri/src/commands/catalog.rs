@@ -252,7 +252,10 @@ pub(super) fn write_content_state(game_dir: &Path, server: &str, state: &Content
   }
 
   if let Ok(raw) = serde_json::to_string_pretty(state) {
-    let _ = fs::write(path, raw);
+    let temp = path.with_extension("json.tmp");
+    if fs::write(&temp, raw).is_ok() {
+      let _ = crate::common::replace_file_atomic(&temp, &path);
+    }
   }
 }
 
@@ -310,16 +313,7 @@ fn replace_with_copy(source: &Path, target: &Path) -> Result<(), String> {
   let staging = target.with_extension("restore");
   let _ = fs::remove_file(&staging);
   fs::copy(source, &staging).map_err(|e| e.to_string())?;
-  if target.exists() {
-    let _ = fs::remove_file(target);
-  }
-  fs::rename(&staging, target)
-    .or_else(|_| {
-      fs::copy(&staging, target).map(|_| {
-        let _ = fs::remove_file(&staging);
-      })
-    })
-    .map_err(|e| e.to_string())
+  crate::common::replace_file_atomic(&staging, target)
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
@@ -348,47 +342,55 @@ async fn download_content_target(
   from: f64,
   to: f64,
 ) -> Result<(), String> {
-  let progress = Progress::new(app, sink.clone(), stage, from, to);
+  if let Some(parent) = target.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  let name = target
+    .file_name()
+    .map(|value| value.to_string_lossy().to_string())
+    .unwrap_or_else(|| "content".into());
+  let staging = target.with_file_name(format!(".{name}.download"));
+  let partial = target.with_file_name(format!(".{name}.download.part"));
   let mut url = file.url.clone();
   let mut last_error = None;
 
   for attempt in 0..2 {
-    let target_path = target.to_path_buf();
+    let _ = fs::remove_file(&staging);
+    let progress = Progress::new(app, sink.clone(), stage.clone(), from, to);
+    let staging_path = staging.clone();
     let current_url = url.clone();
     let label = format!("{} {}", crate::tr!("Файл", "File"), file.path);
 
     match with_retry(app, &label, Some(job), || Box::pin(async {
-      crate::common::download_file(&current_url, &target_path, job, Some(&progress)).await
+      crate::common::download_file(&current_url, &staging_path, job, Some(&progress)).await
     }))
     .await
     {
       Ok(()) => {
-        last_error = None;
-        break;
+        if crate::common::verify_sha256_async(staging.clone(), file.hash.clone()).await {
+          crate::common::replace_file_atomic(&staging, target)?;
+          let _ = fs::remove_file(&partial);
+          return Ok(());
+        }
+        last_error = Some(format!("{}: {}", file.path, crate::tr!("хэш не совпал", "hash mismatch")));
+        let _ = fs::remove_file(&staging);
+        let _ = fs::remove_file(&partial);
       }
       Err(error) => {
         last_error = Some(error);
+      }
+    }
 
-        if attempt == 0 {
-          if let Ok(fresh) = fetch_content_manifest(app, Some(job)).await {
-            if let Some(entry) = fresh.files.iter().find(|item| item.path == file.path) {
-              url = entry.url.clone();
-            }
-          }
+    if attempt == 0 {
+      if let Ok(fresh) = fetch_content_manifest(app, Some(job)).await {
+        if let Some(entry) = fresh.files.iter().find(|item| item.path == file.path) {
+          url = entry.url.clone();
         }
       }
     }
   }
 
-  if let Some(error) = last_error {
-    return Err(error);
-  }
-
-  if !crate::common::verify_sha256_async(target.to_path_buf(), file.hash.clone()).await {
-    return Err(format!("{}: {}", file.path, crate::tr!("хэш не совпал", "hash mismatch")));
-  }
-
-  Ok(())
+  Err(last_error.unwrap_or_else(|| format!("{}: {}", file.path, crate::tr!("хэш не совпал", "hash mismatch"))))
 }
 
 fn materialize_shared_file(source: &Path, target: &Path) -> Result<(), String> {
@@ -396,19 +398,32 @@ fn materialize_shared_file(source: &Path, target: &Path) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
   }
 
-  if target.exists() {
-    let _ = fs::remove_file(target);
-  }
+  let name = target
+    .file_name()
+    .map(|value| value.to_string_lossy().to_string())
+    .unwrap_or_else(|| "content".into());
+  let staging = target.with_file_name(format!(".{name}.link"));
+  let _ = fs::remove_file(&staging);
 
   let immutable_archive = target
     .extension()
     .is_some_and(|ext| ext == "jar" || ext == "zip");
 
-  if immutable_archive && fs::hard_link(source, target).is_ok() {
-    return Ok(());
+  if !(immutable_archive && fs::hard_link(source, &staging).is_ok()) {
+    fs::copy(source, &staging).map(|_| ()).map_err(|e| e.to_string())?;
   }
 
-  fs::copy(source, target).map(|_| ()).map_err(|e| e.to_string())
+  crate::common::replace_file_atomic(&staging, target)
+}
+
+fn prune_empty_parents(start: Option<&Path>, stop: &Path) {
+  let mut current = start;
+  while let Some(dir) = current {
+    if dir == stop || !dir.starts_with(stop) || fs::remove_dir(dir).is_err() {
+      break;
+    }
+    current = dir.parent();
+  }
 }
 
 pub(super) async fn sync_content(
@@ -537,6 +552,59 @@ pub(super) async fn sync_content(
 
   if let Some(missing) = files.iter().find(|file| !server_game.join(&file.path).is_file()) {
     return Err(format!("{}: {}", crate::tr!("Не установлен файл контента", "Content file is missing"), missing.path));
+  }
+
+  // Delta cleanup: files from the previous manifest disappear after a successful
+  // sync (still snapshotted first so rollback can bring them back). Shared base
+  // cache is pruned as well so old versions do not accumulate on disk.
+  let expected_paths: std::collections::HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
+  let obsolete: Vec<String> = state
+    .files
+    .keys()
+    .filter(|path| !expected_paths.contains(path.as_str()))
+    .cloned()
+    .collect();
+
+  for relative in obsolete {
+    if crate::common::safe_content_path(&relative) {
+      let local = server_game.join(&relative);
+      if local.is_file() {
+        backup_file(game_dir, server_dir, &relative, &local)?;
+        if fs::remove_file(&local).is_ok() {
+          crate::diag::info(format!("removing old content: {relative}"));
+          prune_empty_parents(local.parent(), &server_game);
+        }
+      }
+
+      let shared = crate::common::shared_content_dir(game_dir).join(minecraft).join(&relative);
+      if shared.is_file() {
+        let _ = fs::remove_file(&shared);
+        let shared_root = crate::common::shared_content_dir(game_dir).join(minecraft);
+        prune_empty_parents(shared.parent(), &shared_root);
+      }
+    }
+    state.files.remove(&relative);
+  }
+
+  let shared_root = crate::common::shared_content_dir(game_dir).join(minecraft);
+  let expected_shared: std::collections::HashSet<&str> = files
+    .iter()
+    .filter(|file| is_base_bundle(file.bundle.as_deref()))
+    .map(|file| file.path.as_str())
+    .collect();
+  let stale_shared: Vec<PathBuf> = walkdir::WalkDir::new(&shared_root)
+    .into_iter()
+    .filter_map(Result::ok)
+    .filter(|entry| entry.file_type().is_file())
+    .filter_map(|entry| {
+      let relative = entry.path().strip_prefix(&shared_root).ok()?.to_string_lossy().replace('\\', "/");
+      (!expected_shared.contains(relative.as_str())).then(|| entry.path().to_path_buf())
+    })
+    .collect();
+  for path in stale_shared {
+    if fs::remove_file(&path).is_ok() {
+      prune_empty_parents(path.parent(), &shared_root);
+    }
   }
 
   // Remove stray jars from auto-scanned `mods/` so Fabric never loads another runtime's mod.

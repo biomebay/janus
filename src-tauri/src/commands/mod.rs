@@ -37,9 +37,10 @@ pub use prefetch::{
   prefetch_status,
 };
 pub use profile::{
-  __cmd__profile_backup_saves, __cmd__profile_get, __cmd__profile_open_folder,
-  __cmd__profile_reset, __cmd__profile_restore_saves, __cmd__profile_save, profile_backup_saves,
-  profile_get, profile_open_folder, profile_reset, profile_restore_saves, profile_save,
+  __cmd__packs_get, __cmd__packs_set, __cmd__profile_backup_saves, __cmd__profile_get,
+  __cmd__profile_open_folder, __cmd__profile_reset, __cmd__profile_restore_saves,
+  __cmd__profile_save, packs_get, packs_set, profile_backup_saves, profile_get,
+  profile_open_folder, profile_reset, profile_restore_saves, profile_save,
 };
 pub(crate) use launch::{running_pid, valid_server_id};
 

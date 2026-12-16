@@ -52,11 +52,21 @@ Rust side owning auth, downloads, pack sync and the game process.
    restores the pre-sync snapshot, and `diagnostics_export` writes a redacted
    zip into `logs/`. Launch failures from `game.log` are classified into
    actionable messages (OOM, Java version, mod conflict, corrupt files, JVM
-   arguments, auth/session, crash).
+   arguments, auth/session, crash). Content downloads use resumable `.part`
+   files and staged atomic swaps; after a successful sync obsolete files from
+   the previous state are removed (still backed up for rollback) and stale
+   shared base cache entries are pruned. `packs_get`/`packs_set` list installed
+   resource packs and Iris shader packs, toggle user packs without dropping the
+   managed server pack, and update `config/iris.properties` for the selected
+   shader.
    Per-server profile commands (`profile_get`/`profile_save`/`profile_reset`,
    `profile_open_folder`, `profile_backup_saves`/`profile_restore_saves`) edit
    the managed keys in `servers/<id>/game/options.txt` and zip/restore `saves/`
-   under `servers/<id>/state/backups/`.
+   under `servers/<id>/state/backups/`. Presets (performance / balanced /
+   quality) fill the profile draft, first launch writes balanced defaults when
+   `options.txt` is missing, and `servers/<id>/state/profile.json` stores the
+   FPS diagnostics toggle passed to the game as `BIOMEBAY_FPS_DIAGNOSTICS=1`.
+   Launches add the tuned G1GC runtime flags before the classpath.
    Account security commands (`account_devices`/`account_sessions`) list the
    launcher devices and sessions; approve/revoke/session deletion require a
    short-lived step-up token from `account_reauth` (password + 2FA when enabled)

@@ -19,6 +19,8 @@ pub struct ProfileOptions {
   pub render_clouds: bool,
   pub enable_vsync: bool,
   pub gui_scale: u32,
+  #[serde(default)]
+  pub fps_diagnostics: bool,
 }
 
 impl Default for ProfileOptions {
@@ -32,6 +34,7 @@ impl Default for ProfileOptions {
       render_clouds: true,
       enable_vsync: true,
       gui_scale: 0,
+      fps_diagnostics: false,
     }
   }
 }
@@ -198,6 +201,7 @@ fn parse_options(lines: &[String]) -> ProfileOptions {
     render_clouds: parse_quoted_bool("renderClouds").unwrap_or(defaults.render_clouds),
     enable_vsync: parse_quoted_bool("enableVsync").unwrap_or(defaults.enable_vsync),
     gui_scale: parse_u32("guiScale", defaults.gui_scale).clamp(0, 4),
+    fps_diagnostics: false,
   }
 }
 
@@ -496,11 +500,56 @@ fn restore_backup_at(
   Ok(restored)
 }
 
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ProfileState {
+  #[serde(default)]
+  fps_diagnostics: bool,
+}
+
+fn fps_state_path(state_dir: &Path) -> PathBuf {
+  state_dir.join("profile.json")
+}
+
+fn read_fps_diagnostics(state_dir: &Path) -> bool {
+  fs::read_to_string(fps_state_path(state_dir))
+    .ok()
+    .and_then(|raw| serde_json::from_str::<ProfileState>(&raw).ok())
+    .map(|state| state.fps_diagnostics)
+    .unwrap_or(false)
+}
+
+fn write_fps_diagnostics(state_dir: &Path, enabled: bool) -> Result<(), String> {
+  fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+  let state = ProfileState { fps_diagnostics: enabled };
+  fs::write(
+    fps_state_path(state_dir),
+    serde_json::to_string(&state).map_err(|e| e.to_string())?,
+  )
+  .map_err(|e| e.to_string())
+}
+
+/// Read by the launch path to pass the FPS overlay switch to the client mod.
+pub(super) fn fps_diagnostics_enabled(state_dir: &Path) -> bool {
+  read_fps_diagnostics(state_dir)
+}
+
+/// Writes the balanced default profile once; existing options are never overwritten.
+pub(super) fn ensure_default_options(game_dir: &Path) -> Result<(), String> {
+  let path = options_path(game_dir);
+  if path.is_file() {
+    return Ok(());
+  }
+  write_options(&path, &ProfileOptions::default())
+}
+
 fn load_profile_at(game_dir: &Path, state_dir: &Path, server: &str) -> ServerProfile {
   let path = options_path(game_dir);
+  let mut options = read_options(&path);
+  options.fps_diagnostics = read_fps_diagnostics(state_dir);
   ServerProfile {
     server: server.to_string(),
-    options: read_options(&path),
+    options,
     options_exists: path.is_file(),
     saves: list_saves(game_dir),
     backups: list_backups(state_dir),
@@ -509,6 +558,195 @@ fn load_profile_at(game_dir: &Path, state_dir: &Path, server: &str) -> ServerPro
 
 fn game_running_error() -> String {
   crate::tr!("Закройте игру перед изменением профиля", "Close the game before changing the server profile").to_string()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackItem {
+  name: String,
+  size: u64,
+  is_dir: bool,
+  enabled: bool,
+  managed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PacksState {
+  resource_packs: Vec<PackItem>,
+  shader_packs: Vec<PackItem>,
+  shader_enabled: bool,
+  active_shader: Option<String>,
+}
+
+fn safe_pack_name(name: &str) -> bool {
+  !name.is_empty()
+    && name.len() <= 128
+    && name != "."
+    && name != ".."
+    && !name.contains(['/', '\\'])
+}
+
+fn managed_resource_pack(server: &str, dir: &Path) -> Option<String> {
+  let preferred = crate::pack::managed_pack_name(Some(server));
+  if dir.join(&preferred).exists() {
+    Some(preferred)
+  } else if dir.join("generated.zip").exists() {
+    Some("generated.zip".to_string())
+  } else {
+    None
+  }
+}
+
+fn list_pack_items(dir: &Path, shader: bool) -> Vec<(String, u64, bool)> {
+  let mut items: Vec<(String, u64, bool)> = fs::read_dir(dir)
+    .into_iter()
+    .flatten()
+    .flatten()
+    .filter_map(|entry| {
+      let name = entry.file_name().to_string_lossy().to_string();
+      if !safe_pack_name(&name) {
+        return None;
+      }
+      let path = entry.path();
+      let is_dir = path.is_dir();
+      if !is_dir && !path.is_file() {
+        return None;
+      }
+      if shader && !is_dir && (!name.ends_with(".zip") || name.ends_with(".txt")) {
+        return None;
+      }
+      if !shader && !is_dir && !name.ends_with(".zip") {
+        return None;
+      }
+      let size = if is_dir { directory_size(&path) } else { path.metadata().map(|meta| meta.len()).unwrap_or(0) };
+      Some((name, size, is_dir))
+    })
+    .collect();
+  items.sort_by(|a, b| a.0.cmp(&b.0));
+  items
+}
+
+fn read_iris_properties(game_dir: &Path) -> (bool, Option<String>) {
+  let path = game_dir.join("config").join("iris.properties");
+  let raw = fs::read_to_string(path).unwrap_or_default();
+  let mut enabled = false;
+  let mut shader = None;
+
+  for line in raw.lines() {
+    if let Some(value) = line.strip_prefix("enableShaders=") {
+      enabled = value.trim().eq_ignore_ascii_case("true");
+    } else if let Some(value) = line.strip_prefix("shaderPack=") {
+      let value = value.trim();
+      if !value.is_empty() {
+        shader = Some(value.to_string());
+      }
+    }
+  }
+
+  (enabled, shader)
+}
+
+fn write_iris_properties(game_dir: &Path, enabled: bool, shader: Option<&str>) -> Result<(), String> {
+  let path = game_dir.join("config").join("iris.properties");
+  let existing = fs::read_to_string(&path).unwrap_or_default();
+  let mut lines: Vec<String> = existing
+    .lines()
+    .filter(|line| {
+      !line.trim_start().starts_with("enableShaders=") && !line.trim_start().starts_with("shaderPack=")
+    })
+    .map(str::to_string)
+    .collect();
+  lines.push(format!("enableShaders={enabled}"));
+  lines.push(format!("shaderPack={}", shader.unwrap_or("")));
+
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  fs::write(&path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())
+}
+
+fn load_packs_state(server: &str) -> PacksState {
+  let game_dir = game_dir_for(server);
+  let resources = game_dir.join("resourcepacks");
+  let shaders = game_dir.join("shaderpacks");
+  let enabled_entries = crate::pack::resource_packs(Some(server));
+  let managed = managed_resource_pack(server, &resources);
+
+  let resource_packs = list_pack_items(&resources, false)
+    .into_iter()
+    .map(|(name, size, is_dir)| {
+      let managed_item = managed.as_deref() == Some(name.as_str());
+      let enabled = managed_item
+        || enabled_entries.iter().any(|entry| entry == &format!("file/{name}"));
+      PackItem { name, size, is_dir, enabled, managed: managed_item }
+    })
+    .collect();
+
+  let (shader_enabled, active_shader) = read_iris_properties(&game_dir);
+  // A stale iris.properties entry must not block pack toggles or show a missing file as active.
+  let active_shader = active_shader.filter(|name| safe_pack_name(name) && shaders.join(name).exists());
+  let shader_packs = list_pack_items(&shaders, true)
+    .into_iter()
+    .map(|(name, size, is_dir)| {
+      let enabled = active_shader.as_deref() == Some(name.as_str());
+      PackItem { name, size, is_dir, enabled, managed: false }
+    })
+    .collect();
+
+  PacksState { resource_packs, shader_packs, shader_enabled, active_shader }
+}
+
+#[tauri::command]
+pub fn packs_get(server: Option<String>) -> Result<PacksState, String> {
+  let server = normalize_server(server)?;
+  Ok(load_packs_state(&server))
+}
+
+#[tauri::command]
+pub fn packs_set(
+  server: Option<String>,
+  resource_packs: Vec<String>,
+  shader_pack: Option<String>,
+  shader_enabled: bool,
+) -> Result<PacksState, String> {
+  if super::running_pid().is_some() {
+    return Err(game_running_error());
+  }
+
+  let server = normalize_server(server)?;
+  let game_dir = game_dir_for(&server);
+  let shader = shader_pack.filter(|name| !name.is_empty());
+  if let Some(name) = &shader {
+    if !safe_pack_name(name) || !game_dir.join("shaderpacks").join(name).exists() {
+      return Err(crate::tr!("Шейдер-пак не найден", "Shader pack not found").to_string());
+    }
+  }
+
+  let resources = game_dir.join("resourcepacks");
+  let existing = crate::pack::resource_packs(Some(&server));
+  let mut entries: Vec<String> = existing.into_iter().filter(|entry| !entry.starts_with("file/")).collect();
+
+  for name in resource_packs {
+    if name.is_empty() || !safe_pack_name(&name) || !resources.join(&name).exists() {
+      continue;
+    }
+    let entry = format!("file/{name}");
+    if !entries.iter().any(|item| item == &entry) {
+      entries.push(entry);
+    }
+  }
+
+  if let Some(managed) = managed_resource_pack(&server, &resources) {
+    let entry = format!("file/{managed}");
+    if !entries.iter().any(|item| item == &entry) {
+      entries.push(entry);
+    }
+  }
+  crate::pack::set_resource_packs(Some(&server), &entries)?;
+  write_iris_properties(&game_dir, shader_enabled && shader.is_some(), shader.as_deref())?;
+
+  Ok(load_packs_state(&server))
 }
 
 #[tauri::command]
@@ -525,8 +763,10 @@ pub fn profile_save(server: Option<String>, options: ProfileOptions) -> Result<S
   let server = normalize_server(server)?;
   let options = options.validate()?;
   let game_dir = game_dir_for(&server);
+  let state_dir = state_dir_for(&server);
   write_options(&options_path(&game_dir), &options)?;
-  Ok(load_profile_at(&game_dir, &state_dir_for(&server), &server))
+  write_fps_diagnostics(&state_dir, options.fps_diagnostics)?;
+  Ok(load_profile_at(&game_dir, &state_dir, &server))
 }
 
 #[tauri::command]
@@ -537,8 +777,10 @@ pub fn profile_reset(server: Option<String>) -> Result<ServerProfile, String> {
   let server = normalize_server(server)?;
   let options = ProfileOptions::default();
   let game_dir = game_dir_for(&server);
+  let state_dir = state_dir_for(&server);
   write_options(&options_path(&game_dir), &options)?;
-  Ok(load_profile_at(&game_dir, &state_dir_for(&server), &server))
+  write_fps_diagnostics(&state_dir, options.fps_diagnostics)?;
+  Ok(load_profile_at(&game_dir, &state_dir, &server))
 }
 
 #[tauri::command]
@@ -630,6 +872,7 @@ mod tests {
       render_clouds: false,
       enable_vsync: false,
       gui_scale: 2,
+      fps_diagnostics: false,
     }
     .validate()
     .unwrap();
@@ -680,6 +923,28 @@ mod tests {
     let backups = list_backups(&state);
     assert!(backups.iter().any(|item| item.name.starts_with("saves-pre-restore-")));
     assert!(backups.len() >= 2);
+
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn default_options_written_once_and_fps_state_roundtrips() {
+    let root = temp_dir("defaults");
+    let game = root.join("game");
+    let state = root.join("state");
+
+    ensure_default_options(&game).unwrap();
+    let path = options_path(&game);
+    assert!(path.is_file());
+    assert_eq!(read_options(&path), ProfileOptions::default());
+
+    fs::write(&path, "renderDistance:20\n").unwrap();
+    ensure_default_options(&game).unwrap();
+    assert!(fs::read_to_string(&path).unwrap().contains("renderDistance:20"));
+
+    assert!(!read_fps_diagnostics(&state));
+    write_fps_diagnostics(&state, true).unwrap();
+    assert!(read_fps_diagnostics(&state));
 
     let _ = fs::remove_dir_all(&root);
   }

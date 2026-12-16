@@ -4,7 +4,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{cancel_signal, cancelled_error, ensure_not_cancelled, http_get, Job, Progress};
+use super::{
+  cancel_signal, cancelled_error, ensure_not_cancelled, http_get, http_get_range, Job, Progress,
+};
 
 pub fn verify_sha256(path: &Path, expected: &str) -> bool {
   let Ok(mut file) = fs::File::open(path) else {
@@ -36,23 +38,69 @@ pub async fn download_file(
   let result = download_to(url, &partial, job, progress).await;
 
   match &result {
-    Ok(()) => {
-      // Windows cannot rename over an existing file; drop the old copy only after success.
-      if path.exists() {
-        let _ = fs::remove_file(path);
+    Ok(()) => replace_file_atomic(&partial, path),
+    Err(e) => {
+      // Keep a verified partial for the next retry/launch; only cancellation clears it.
+      if e == &cancelled_error() {
+        let _ = fs::remove_file(&partial);
       }
-      fs::rename(&partial, path)
-        .or_else(|_| {
-          fs::copy(&partial, path).map(|_| {
-            let _ = fs::remove_file(&partial);
-          })
-        })
-        .map_err(|e| e.to_string())?;
+      Err(e.clone())
+    }
+  }
+}
+
+/// Swaps a complete file into place via a sibling backup, keeping the old copy
+/// until the new one is in position. Works on Windows where rename-over fails.
+pub fn replace_file_atomic(source: &Path, target: &Path) -> Result<(), String> {
+  if !source.is_file() {
+    return Err(format!("{}: {}", crate::tr!("Файл не найден", "File not found"), source.display()));
+  }
+  if let Some(parent) = target.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+
+  let name = target
+    .file_name()
+    .map(|value| value.to_string_lossy().to_string())
+    .unwrap_or_else(|| "file".into());
+  let backup = target.with_file_name(format!(".{name}.old"));
+  let had_target = target.is_file();
+  let _ = fs::remove_file(&backup);
+
+  if had_target {
+    fs::rename(target, &backup).or_else(|_| fs::copy(target, &backup).map(|_| ())).map_err(|e| e.to_string())?;
+  }
+
+  match fs::rename(source, target) {
+    Ok(()) => {
+      if had_target {
+        let _ = fs::remove_file(&backup);
+      }
       Ok(())
     }
-    Err(e) => {
-      let _ = fs::remove_file(&partial);
-      Err(e.clone())
+    Err(rename_error) => {
+      // Cross-device/cross-mount fallback still writes through a sibling temp.
+      let staging = target.with_file_name(format!(".{name}.swap"));
+      let _ = fs::remove_file(&staging);
+      let copied = fs::copy(source, &staging).map(|_| ()).map_err(|e| e.to_string());
+      if copied.is_ok() {
+        if target.exists() {
+          let _ = fs::remove_file(target);
+        }
+        if fs::rename(&staging, target).is_ok() {
+          let _ = fs::remove_file(source);
+          if had_target {
+            let _ = fs::remove_file(&backup);
+          }
+          return Ok(());
+        }
+      }
+      let _ = fs::remove_file(&staging);
+      if had_target {
+        let _ = fs::remove_file(target);
+        let _ = fs::rename(&backup, target).or_else(|_| fs::copy(&backup, target).map(|_| ()));
+      }
+      Err(rename_error.to_string())
     }
   }
 }
@@ -65,13 +113,26 @@ async fn download_to(
 ) -> Result<(), String> {
   ensure_not_cancelled(job)?;
 
-  let response = tokio::select! {
-    response = http_get(url) => response?,
-    _ = cancel_signal(job) => return Err(cancelled_error()),
+  let existing = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+  let response = if existing > 0 {
+    tokio::select! {
+      response = http_get_range(url, existing) => response?,
+      _ = cancel_signal(job) => return Err(cancelled_error()),
+    }
+  } else {
+    tokio::select! {
+      response = http_get(url) => response?,
+      _ = cancel_signal(job) => return Err(cancelled_error()),
+    }
   };
 
-  if !response.status().is_success() {
-    let status = response.status();
+  let status = response.status();
+  let resumed = existing > 0 && status.as_u16() == 206;
+
+  if !status.is_success() {
+    if status.as_u16() == 416 {
+      let _ = fs::remove_file(path);
+    }
     let body = response.text().await.unwrap_or_default();
     let snippet: String = body.chars().take(200).collect();
     let message = format!("{url}: HTTP {status} {snippet}");
@@ -79,10 +140,14 @@ async fn download_to(
     crate::diag::error(&message);
     return Err(message);
   }
-  let total = response.content_length();
+  let total = response.content_length().map(|length| length + if resumed { existing } else { 0 });
 
-  let mut file = fs::File::create(path).map_err(|e| e.to_string())?;
-  let mut received: u64 = 0;
+  let mut file = if resumed {
+    fs::OpenOptions::new().append(true).open(path).map_err(|e| e.to_string())?
+  } else {
+    fs::File::create(path).map_err(|e| e.to_string())?
+  };
+  let mut received: u64 = if resumed { existing } else { 0 };
   let mut chunks = response.bytes_stream();
   loop {
     let next = tokio::select! {

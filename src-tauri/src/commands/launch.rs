@@ -21,6 +21,28 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// Per-server virtual host in front of the proxy.
 const SERVER_SUFFIX: &str = ".play.fasberry.fun";
+
+/// G1GC tuning set for Minecraft clients (Java 17/21): lower pause spikes
+/// than the default collector while staying conservative for 2-4 GB heaps.
+const OPTIMIZED_JVM_FLAGS: &[&str] = &[
+  "-XX:+UseG1GC",
+  "-XX:+ParallelRefProcEnabled",
+  "-XX:MaxGCPauseMillis=200",
+  "-XX:+UnlockExperimentalVMOptions",
+  "-XX:+DisableExplicitGC",
+  "-XX:G1NewSizePercent=30",
+  "-XX:G1MaxNewSizePercent=40",
+  "-XX:G1HeapRegionSize=8M",
+  "-XX:G1ReservePercent=20",
+  "-XX:G1HeapWastePercent=5",
+  "-XX:G1MixedGCCountTarget=4",
+  "-XX:InitiatingHeapOccupancyPercent=15",
+  "-XX:G1MixedGCLiveThresholdPercent=90",
+  "-XX:G1RSetUpdatingPauseTimePercent=5",
+  "-XX:SurvivorRatio=32",
+  "-XX:+PerfDisableSharedMem",
+  "-XX:MaxTenuringThreshold=1",
+];
 /// Proxy hostname; staging builds override `PROXY_HOST`.
 fn proxy_host() -> &'static str {
   if crate::common::PROXY_HOST_OVERRIDE.is_empty() {
@@ -452,6 +474,9 @@ fn launch_game(
 
   crate::diag::info(format!("java: {version_line}"));
 
+  let fps_diagnostics =
+    super::profile::fps_diagnostics_enabled(&crate::common::server_state_dir(game_dir, server_dir));
+
   let mut command = std::process::Command::new(java);
   crate::common::no_console(&mut command);
   command
@@ -459,6 +484,7 @@ fn launch_game(
     .env("BIOMEBAY_AUTOJOIN", "1")
     .env("BIOMEBAY_ATTEST_URL", attest_url)
     .env("BIOMEBAY_ATTEST_TOKEN", attest_token)
+    .args(OPTIMIZED_JVM_FLAGS)
     .arg(format!("-Xmx{ram_mb}m"))
     .arg(format!("-Djava.library.path={}", paths.natives.display()))
     .arg("-Djava.net.preferIPv4Stack=true")
@@ -472,6 +498,10 @@ fn launch_game(
       authlib.display(),
       crate::auth::api_base()
     ));
+
+  if fps_diagnostics {
+    command.env("BIOMEBAY_FPS_DIAGNOSTICS", "1");
+  }
 
   if cfg!(target_os = "macos") {
     command.arg("-XstartOnFirstThread");
@@ -856,6 +886,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
     enforce_client_mod(&game_dir, &target, &content)?;
 
     emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
+    super::profile::ensure_default_options(&server_game)?;
     ensure_pack_enabled(server).map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
     if let Err(error) = crate::pack::adopt_synced_pack(app, server).await {
       crate::diag::warn(format!("pack meta: {error}"));
