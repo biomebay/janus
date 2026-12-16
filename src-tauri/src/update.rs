@@ -12,6 +12,13 @@ pub struct UpdateInfo {
   pub notes: String,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+  pub downloaded: u64,
+  pub total: Option<u64>,
+}
+
 fn updater_enabled() -> bool {
   crate::common::UPDATER_ENABLED
 }
@@ -51,9 +58,18 @@ pub async fn install_update(app: AppHandle) -> Result<String, String> {
     .ok_or("no update available")?;
 
   let version = update.version.clone();
+  let handle = app.clone();
+
+  let mut downloaded = 0u64;
 
   update
-    .download_and_install(|_chunk, _total| {}, || {})
+    .download_and_install(
+      |chunk, total| {
+        downloaded = downloaded.saturating_add(chunk as u64);
+        let _ = handle.emit("update-progress", UpdateProgress { downloaded, total });
+      },
+      || {},
+    )
     .await
     .map_err(|error| error.to_string())?;
 

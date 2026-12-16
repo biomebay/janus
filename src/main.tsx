@@ -74,7 +74,7 @@ async function start() {
   $globalState.isInited(ctx, true);
 
   // Fire-and-forget, after the toaster is mounted: a newer build shows a toast.
-  void initUpdater();
+  void initUpdater(ctx);
 
   // Surface a wrong/unreachable API origin instead of silent empty lists.
   void probeApi().then((failure) => {

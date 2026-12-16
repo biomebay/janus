@@ -14,6 +14,7 @@ import { $settings } from "../models/settings.model"
 import { $service } from "../models/service.model"
 import { ServerProfilePanel } from "./profile"
 import { DevicesPanel } from "./devices"
+import { UpdatesPanel } from "./updates"
 import {
   $content, $disk, $dwnld, $game, $playTarget, $prefetch, $serverStatus
 } from "../../main/models/main.model"
@@ -595,26 +596,11 @@ export const Settings = () => {
               <LocaleSelect />
             </div>
           </Category>
-          <Category title={m.settings_category_extra()}>
-            <button
-              type="button"
-              class="flex items-center gap-2 w-full cursor-pointer select-none rounded-xl text-left
-                focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-400"
-              onClick={tapVersion}
-            >
-              <span class="text-white text-xl font-medium">{m.settings_version()}</span>
-              <span class="flex items-center justify-center bg-neutral-700 rounded-xl px-3 py-1">
-                <span class="text-[14px]">
-                  {version() || "—"}
-                </span>
-              </span>
-              <span class="flex items-center justify-center bg-neutral-700 rounded-xl px-3 py-1">
-                <span class="text-[14px] uppercase">
-                  {channel() || "dev"}
-                </span>
-              </span>
-            </button>
-            <Show when={debug()}>
+          <Category title={m.settings_category_updates()}>
+            <UpdatesPanel onVersionTap={tapVersion} />
+          </Category>
+          <Show when={debug()}>
+            <Category title={m.settings_category_extra()}>
               <div class="flex flex-col gap-2 w-full text-[12px] text-white/70">
                 <p>{m.settings_debug_build()}: {version()} ({channel()})</p>
                 <p>{m.settings_debug_game_dir()}: {gameDir()}</p>
@@ -631,8 +617,8 @@ export const Settings = () => {
                   <PackChip />
                 </div>
               </div>
-            </Show>
-          </Category>
+            </Category>
+          </Show>
           <Button
             type="button"
             variant="destructive"
