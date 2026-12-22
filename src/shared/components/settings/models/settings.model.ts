@@ -1,4 +1,7 @@
-import { reatomAsync, withCache, withDataAtom, withErrorAtom, withStatusesAtom } from "@reatom/async"
+import {
+  reatomAsync,
+  withCache, withDataAtom, withErrorAtom, withStatusesAtom
+} from "@reatom/async"
 import { atom } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
 import { api } from "../../../lib/client"
@@ -23,25 +26,31 @@ export const $settings = atom(null, "settings").pipe(
       clearSession()
       $settings.isOpen(ctx, false)
       redirectToAuth()
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
     gameDir: atom("", `${name}.gameDir`),
     systemMemory: atom(0, `${name}.systemMemory`),
     systemMemoryFetch: reatomAsync(async (ctx) => {
       const mb = await ctx.schedule(() => invoke<number>("system_memory_mb"))
       $settings.systemMemory(ctx, mb)
       return mb
-    }, `${name}.systemMemoryFetch`).pipe(withStatusesAtom()),
+    }, `${name}.systemMemoryFetch`).pipe(
+      withStatusesAtom()
+    ),
     gameDirFetch: reatomAsync(async (ctx) => {
       const path = await ctx.schedule(() => invoke<string>("settings_game_dir"))
       $settings.gameDir(ctx, path)
       return path
-    }, `${name}.gameDirFetch`).pipe(withStatusesAtom()),
+    }, `${name}.gameDirFetch`).pipe(
+      withStatusesAtom()
+    ),
     gameDirSet: reatomAsync(async (ctx, path: string) => {
       const resolved = await ctx.schedule(() =>
         invoke<string>("settings_game_dir_set", { path })
       )
-
       $settings.gameDir(ctx, resolved)
+
       toast.success(m.toast_game_dir_saved({ path: resolved }))
       return resolved
     }, {
@@ -49,7 +58,10 @@ export const $settings = atom(null, "settings").pipe(
       onReject: (_ctx, e) => {
         toast.error(m.toast_game_dir_error({ error: String(e) }))
       },
-    }).pipe(withStatusesAtom(), withErrorAtom()),
+    }).pipe(
+      withStatusesAtom(),
+      withErrorAtom()
+    ),
     gameDirOpen: reatomAsync(async (ctx) => {
       await ctx.schedule(() => invoke("settings_game_dir_open"))
     }, {
@@ -57,7 +69,10 @@ export const $settings = atom(null, "settings").pipe(
       onReject: (_ctx, e) => {
         toast.error(m.toast_folder_open_error({ error: String(e) }))
       },
-    }).pipe(withStatusesAtom(), withErrorAtom()),
+    }).pipe(
+      withStatusesAtom(),
+      withErrorAtom()
+    ),
     ram: atom(readStoredRam(), `${name}.ram`),
     background: atom(null, `${name}.background`).pipe(
       withAssign((_, name) => ({
@@ -67,7 +82,9 @@ export const $settings = atom(null, "settings").pipe(
           return data?.data ?? { list: [] }
         }).pipe(
           withDataAtom([], (_, data) => data.list),
-          withCache({ swr: false })
+          withCache({
+            swr: false
+          })
         ),
         select: reatomAsync(async (ctx, id: number) => {
           const target = ctx.get($settings.background.fetch.dataAtom)

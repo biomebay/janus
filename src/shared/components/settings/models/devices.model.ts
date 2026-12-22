@@ -49,12 +49,9 @@ export type ReauthResult = {
   expiresAt: number,
 }
 
-const devicesAtom = atom<DeviceView[]>([], "devices.list")
-const sessionsAtom = atom<LauncherSessions>({ current: "", sessions: [] }, "devices.sessions")
-const currentDeviceAtom = atom<CurrentDevice>(null, "devices.current")
 const reauthTokenAtom = atom<string | null>(null, "devices.reauthToken")
 const reauthExpiresAtom = atom<number>(0, "devices.reauthExpires")
-const reauthErrorAtom = atom<string | null>(null, "devices.reauthError")
+
 const hasReauthAtom = atom((ctx) => {
   const token = ctx.spy(reauthTokenAtom)
   const expiresAt = ctx.spy(reauthExpiresAtom)
@@ -66,7 +63,7 @@ const clearReauth = action((ctx) => {
   reauthExpiresAtom(ctx, 0)
 }, "devices.clearReauth")
 
-const reauthErrorText = (error: unknown) => {
+export const reauthErrorText = (error: unknown) => {
   const message = String(error)
 
   if (message.includes("TWO_FACTOR_REQUIRED")) return m.devices_err_2fa_required()
@@ -92,15 +89,14 @@ const handleMutationError = (ctx: Ctx, error: unknown) => {
   toast.error(reauthErrorText(error))
 }
 
-/** Launcher devices and account sessions; mutations require a step-up token. */
 export const $devices = atom(null, "devices").pipe(
   withAssign((_, name) => ({
-    devices: devicesAtom,
-    sessions: sessionsAtom,
-    currentDevice: currentDeviceAtom,
+    devices: atom<DeviceView[]>([], "devices.list"),
+    sessions: atom<LauncherSessions>({ current: "", sessions: [] }, "devices.sessions"),
+    currentDevice: atom<CurrentDevice>(null, "devices.current"),
     reauthToken: reauthTokenAtom,
     reauthExpires: reauthExpiresAtom,
-    reauthError: reauthErrorAtom,
+    reauthError: atom<string | null>(null, "devices.reauthError"),
     hasReauth: hasReauthAtom,
     clearReauth,
     fetch: reatomAsync(async (ctx) => {
@@ -111,82 +107,108 @@ export const $devices = atom(null, "devices").pipe(
           invoke<CurrentDevice>("device_info"),
         ])
       )
-      devicesAtom(ctx, result[0])
-      sessionsAtom(ctx, result[1])
-      currentDeviceAtom(ctx, result[2])
+
+      $devices.devices(ctx, result[0])
+      $devices.sessions(ctx, result[1])
+      $devices.currentDevice(ctx, result[2])
+
       return result
     }, {
       name: `${name}.fetch`,
       onReject: (ctx, error) => handleMutationError(ctx, error),
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
     reauth: reatomAsync(async (ctx, arg: { password: string, code: string }) => {
-      reauthErrorAtom(ctx, null)
+      $devices.reauthError(ctx, null)
       const result = await ctx.schedule(() =>
         invoke<ReauthResult>("account_reauth", {
           password: arg.password,
           code: arg.code.trim() || null,
         })
       )
+
       reauthTokenAtom(ctx, result.token)
       reauthExpiresAtom(ctx, result.expiresAt)
+
       toast.success(m.devices_reauth_done())
+
       return result
     }, {
       name: `${name}.reauth`,
-      onReject: (ctx, error) => reauthErrorAtom(ctx, reauthErrorText(error)),
-    }).pipe(withStatusesAtom()),
+      onReject: (ctx, error) => $devices.reauthError(ctx, reauthErrorText(error)),
+    }).pipe(
+      withStatusesAtom()
+    ),
     approveDevice: reatomAsync(async (ctx, id: string) => {
       const reauth = ctx.get(reauthTokenAtom) ?? ""
       const device = await ctx.schedule(() =>
         invoke<DeviceView>("account_approve_device", { id, reauth })
       )
+
       const list = await ctx.schedule(() => invoke<DeviceView[]>("account_devices"))
-      devicesAtom(ctx, list)
+      $devices.devices(ctx, list)
+
       toast.success(m.devices_approved({ name: device.name }))
+
       return device
     }, {
       name: `${name}.approveDevice`,
       onReject: (ctx, error) => handleMutationError(ctx, error),
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
     revokeDevice: reatomAsync(async (ctx, id: string) => {
       const reauth = ctx.get(reauthTokenAtom) ?? ""
       const device = await ctx.schedule(() =>
         invoke<DeviceView>("account_revoke_device", { id, reauth })
       )
+
       const list = await ctx.schedule(() => invoke<DeviceView[]>("account_devices"))
-      devicesAtom(ctx, list)
+      $devices.devices(ctx, list)
+
       toast.success(m.devices_revoked({ name: device.name }))
+
       return device
     }, {
       name: `${name}.revokeDevice`,
       onReject: (ctx, error) => handleMutationError(ctx, error),
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
     revokeSession: reatomAsync(async (ctx, id: string) => {
       const reauth = ctx.get(reauthTokenAtom) ?? ""
       await ctx.schedule(() =>
         invoke("account_revoke_session", { id, reauth })
       )
+
       const sessions = await ctx.schedule(() => invoke<LauncherSessions>("account_sessions"))
-      sessionsAtom(ctx, sessions)
+      $devices.sessions(ctx, sessions)
+
       toast.success(m.devices_session_revoked())
     }, {
       name: `${name}.revokeSession`,
       onReject: (ctx, error) => handleMutationError(ctx, error),
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
     revokeAllSessions: reatomAsync(async (ctx) => {
       const reauth = ctx.get(reauthTokenAtom) ?? ""
       const result = await ctx.schedule(() =>
         invoke<{ removed: number }>("account_revoke_all_sessions", { reauth })
       )
+
       const sessions = await ctx.schedule(() => invoke<LauncherSessions>("account_sessions"))
-      sessionsAtom(ctx, sessions)
+      $devices.sessions(ctx, sessions)
+
       toast.success(m.devices_sessions_revoked({ count: result.removed }))
+
       return result
     }, {
       name: `${name}.revokeAllSessions`,
       onReject: (ctx, error) => handleMutationError(ctx, error),
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
   }))
 )
-
-export { reauthErrorText }

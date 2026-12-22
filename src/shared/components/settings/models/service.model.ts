@@ -17,7 +17,6 @@ export type RollbackReport = {
   removed: number,
 }
 
-/** Maintenance actions for the selected server: diagnostics, repair, rollback. */
 export const $service = atom(null, "service").pipe(
   withAssign((_, name) => ({
     diagnostics: reatomAsync(async (ctx, server?: string | null) => {
@@ -31,7 +30,9 @@ export const $service = atom(null, "service").pipe(
       onReject: (_ctx, error) => {
         toast.error(m.settings_service_failed({ error: String(error) }))
       },
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
     repair: reatomAsync(async (ctx, server?: string | null) => {
       const report = await ctx.schedule(() =>
         invoke<RepairReport>("repair_server", { server: server ?? null })
@@ -49,7 +50,9 @@ export const $service = atom(null, "service").pipe(
       onReject: (_ctx, error) => {
         toast.error(m.settings_service_failed({ error: String(error) }))
       },
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
     rollback: reatomAsync(async (ctx, server?: string | null) => {
       const report = await ctx.schedule(() =>
         invoke<RollbackReport>("rollback_server", { server: server ?? null })
@@ -66,6 +69,8 @@ export const $service = atom(null, "service").pipe(
       onReject: (_ctx, error) => {
         toast.error(m.settings_service_failed({ error: String(error) }))
       },
-    }).pipe(withStatusesAtom()),
+    }).pipe(
+      withStatusesAtom()
+    ),
   }))
 )
