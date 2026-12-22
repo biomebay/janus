@@ -32,38 +32,71 @@ export type PackProgressPayload = {
   bytesPerSecond?: number,
 }
 
+const unknownPack = (error: unknown): Extract<PackCheckPayload, { status: "unknown" }> => ({
+  status: "unknown",
+  reason: String(error),
+})
+
+let packSeq = 0
+
 export const $packState = atom(null, "packState").pipe(
   withAssign((_, name) => ({
     check: atom<PackCheckPayload | null>(null, `${name}.check`),
     progress: atom<PackProgressPayload | null>(null, `${name}.progress`),
+    server: atom<string | null>(null, `${name}.server`),
   }))
 )
 
 export const $pack = atom(null, "pack").pipe(
   withAssign((_, name) => ({
     check: reatomAsync(async (ctx): Promise<PackCheckPayload> => {
+      const requestId = ++packSeq
       const server = ctx.get($playTarget)
-      const res: PackCheckPayload = await ctx.schedule(() =>
-        invoke<PackCheckPayload>("pack_check", { server })
-      )
-      $packState.check(ctx, res)
-      return res
+
+      if (ctx.get($packState.server) !== server) {
+        $packState.server(ctx, server)
+        $packState.check(ctx, null)
+      }
+
+      try {
+        const res: PackCheckPayload = await ctx.schedule(() =>
+          invoke<PackCheckPayload>("pack_check", { server })
+        )
+
+        if (requestId !== packSeq || ctx.get($playTarget) !== server) return res
+
+        $packState.check(ctx, res)
+        return res
+      } catch (error) {
+        if (requestId !== packSeq || ctx.get($playTarget) !== server) {
+          return unknownPack(error)
+        }
+
+        const res = unknownPack(error)
+        $packState.check(ctx, res)
+        toast.error(m.pack_error({ error: res.reason }))
+        return res
+      }
     }, {
       name: `${name}.check`,
-      onReject: (ctx, e) => {
-        $packState.check(ctx, { status: "unknown", reason: String(e) })
-        toast.error(m.pack_error({ error: String(e) }))
-      },
     }).pipe(
       withStatusesAtom(),
     ),
     update: reatomAsync(async (ctx): Promise<PackMetaPayload> => {
+      const requestId = ++packSeq
       const server = ctx.get($playTarget)
       await ctx.schedule(() => invoke("pack_update", { server }))
 
       const res: PackCheckPayload = await ctx.schedule(() =>
         invoke<PackCheckPayload>("pack_check", { server })
       )
+      if (requestId !== packSeq || ctx.get($playTarget) !== server) {
+        if (res.status === "current") return res.meta
+        if (res.status === "outdated") return res.remote
+        throw new Error(res.reason)
+      }
+
+      $packState.server(ctx, server)
       $packState.check(ctx, res)
       $packState.progress(ctx, null)
       if (res.status !== "current" && res.status !== "outdated") {
@@ -84,8 +117,8 @@ export const $pack = atom(null, "pack").pipe(
     ),
   }))
 )
-export const $packChecking = atom((ctx) => Boolean(ctx.spy($pack.check.statusesAtom).isPending), "packChecking")
-export const $packUpdating = atom((ctx) => Boolean(ctx.spy($pack.update.statusesAtom).isPending), "packUpdating")
+export const $packChecking = atom((ctx) => ctx.spy($pack.check.statusesAtom).isPending, "packChecking")
+export const $packUpdating = atom((ctx) => ctx.spy($pack.update.statusesAtom).isPending, "packUpdating")
 
 export const $packLabel = atom((ctx) => {
   const check = ctx.spy($packState.check)

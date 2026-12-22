@@ -23,9 +23,13 @@ function mockIpc(arg: {
   loginOutcome?: unknown
   loginError?: string
   bundles?: Record<string, string>
+  serverBundles?: Record<string, Record<string, string>>
   qrPolls?: unknown[]
 }) {
   let bundles = { ...(arg.bundles ?? {}) }
+  const serverBundles = Object.fromEntries(
+    Object.entries(arg.serverBundles ?? {}).map(([server, states]) => [server, { ...states }]),
+  )
   const qrPolls = [...(arg.qrPolls ?? [])]
   let validateSession = arg.session
   const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
@@ -162,10 +166,25 @@ function mockIpc(arg: {
           revokedAt: null,
         }
       }
-      if (command === 'content_overview') return { bundles }
+      if (command === 'content_overview') {
+        const selected = String(args?.server ?? 'server0')
+        const ids = Array.isArray(args?.servers) ? args.servers.map(String) : [selected]
+        if (!ids.includes(selected)) ids.push(selected)
+        const hasPerServer = Object.keys(serverBundles).length > 0
+        const servers = Object.fromEntries(ids.map((id) => {
+          const state = serverBundles[id] ?? (hasPerServer ? {} : bundles)
+          return [id, { ...state }]
+        }))
+        return { bundles: servers[selected] ?? {}, servers }
+      }
       if (command === 'prefetch') {
         const server = String(args?.server ?? 'server0')
         bundles = Object.fromEntries(Object.entries(bundles).map(([key]) => [key, 'ready']))
+        if (serverBundles[server]) {
+          serverBundles[server] = Object.fromEntries(
+            Object.entries(serverBundles[server]).map(([key]) => [key, 'ready']),
+          )
+        }
         return { server, minecraft: '1.20.4', running: false, ready: true, error: null }
       }
       if (command === 'game_status') return null
@@ -203,6 +222,7 @@ async function seed(page: Page, arg: {
   loginOutcome?: unknown
   loginError?: string
   bundles?: Record<string, string>
+  serverBundles?: Record<string, Record<string, string>>
   qrPolls?: unknown[]
 }) {
   await page.addInitScript(mockIpc, arg)
@@ -284,6 +304,31 @@ test('the server list keeps card heights and scrolls instead of squeezing', asyn
 
   const badge = await page.getByText('Steve_The_Miner_With_A_Very_Long_Name').boundingBox()
   expect(badge?.width ?? Infinity).toBeLessThan(200)
+})
+
+test('content requirements stay on their own server', async ({ page }) => {
+  await seed(page, {
+    session: { nickname: 'Steve', expiresAt: '2030', avatar: '' },
+    servers: [server({ fullname: 'Лобби' }), server({ fullname: 'Выживание', online: 47 })],
+    serverBundles: {
+      server0: { 'base:1.20.4': 'missing' },
+      server1: { 'base:1.20.4': 'ready' },
+    },
+  })
+  await page.goto('/')
+
+  const action = page.locator('[data-main-action]')
+  const cards = page.locator('[data-server-card]')
+
+  await expect(action).toContainText('Установить')
+  await expect(cards.nth(1)).not.toContainText('Не установлен')
+  await expect(cards.nth(0)).toContainText('Не установлен')
+
+  await cards.nth(1).locator('button').first().click()
+
+  await expect(action).toContainText('Играть')
+  await expect(cards.nth(1)).not.toContainText('Не установлен')
+  await expect(cards.nth(0)).toContainText('Не установлен')
 })
 
 test('updating a server only prepares it and does not launch immediately', async ({ page }) => {

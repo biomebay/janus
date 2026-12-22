@@ -218,6 +218,10 @@ fn content_state_path(game_dir: &Path, server: &str) -> PathBuf {
 pub(super) struct FileStamp {
   size: u64,
   mtime: u64,
+  /// Manifest hash the local file was verified against. Older state files lack
+  /// it, so those entries are re-hashed once instead of being trusted by stamp.
+  #[serde(default)]
+  hash: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -325,7 +329,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     .ok()?
     .as_secs();
 
-  Some(FileStamp { size: meta.len(), mtime })
+  Some(FileStamp { size: meta.len(), mtime, hash: None })
 }
 
 fn is_base_bundle(bundle: Option<&str>) -> bool {
@@ -487,16 +491,20 @@ pub(super) async fn sync_content(
     let window_to = from + (index + 1) as f64 * step;
     let stage = format!("{}: {}/{}", crate::tr!("Файлы", "Files"), index + 1, total);
 
-    // Cheap check first: an unchanged file (size + mtime) is not hashed again.
+    // Cheap check first: a file already verified against this manifest hash and
+    // unchanged since (size + mtime) is not hashed again.
     if let Some(stamp) = state.files.get(&file.path) {
-      if file_stamp(&local).is_some_and(|current| current.size == stamp.size && current.mtime == stamp.mtime) {
+      if stamp.hash.as_deref() == Some(file.hash.as_str())
+        && file_stamp(&local).is_some_and(|current| current.size == stamp.size && current.mtime == stamp.mtime)
+      {
         sink.emit(app, stage, window_to);
         continue;
       }
     }
 
     if crate::common::verify_sha256_async(local.clone(), file.hash.clone()).await {
-      if let Some(stamp) = file_stamp(&local) {
+      if let Some(mut stamp) = file_stamp(&local) {
+        stamp.hash = Some(file.hash.clone());
         state.files.insert(file.path.clone(), stamp);
       }
       sink.emit(app, stage, window_to);
@@ -543,7 +551,8 @@ pub(super) async fn sync_content(
       .await?;
     }
 
-    if let Some(stamp) = file_stamp(&local) {
+    if let Some(mut stamp) = file_stamp(&local) {
+      stamp.hash = Some(file.hash.clone());
       state.files.insert(file.path.clone(), stamp);
     }
 

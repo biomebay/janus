@@ -1,4 +1,7 @@
-import { reatomAsync, withDataAtom, withErrorAtom, withStatusesAtom } from "@reatom/async"
+import {
+  reatomAsync,
+  withDataAtom, withErrorAtom, withStatusesAtom
+} from "@reatom/async"
 import { action, atom, batch, type Ctx } from "@reatom/core"
 import { withAssign } from "@reatom/primitives"
 import { invoke } from "@tauri-apps/api/core"
@@ -11,17 +14,13 @@ import { $settings } from "../../settings/models/settings.model"
 import { session } from "../../auth/models/auth.model"
 import { listenEvent } from "../../../lib/events"
 
-/** Rust returns this marker when the player stopped the launch themselves. */
 export const CANCEL_MARKER = "__janus_cancelled__"
-
-/** Last explicitly selected server, restored across restarts. */
 const REMEMBERED_SERVER_KEY = "server"
 
 export const isCancelled = (error: unknown) => String(error).includes(CANCEL_MARKER)
 
 export type ProgressPayload = {
   message: string,
-  /** Absent on retry messages: keep the percentage the bar already shows. */
   percentage?: number,
   received?: number,
   total?: number,
@@ -63,7 +62,6 @@ const watchPlayState = action((ctx) => {
 export const $dwnld = atom(null, "dwnld").pipe(
   withAssign((_, name) => ({
     msg: atom<string>(m.toast_download_ready(), `${name}.msg`),
-    /** Launching in the Rust process; survives a webview reload. */
     backendActive: backendActiveAtom,
     isActive: atom<boolean>((ctx): boolean => (
       ctx.spy(startPlay.statusesAtom).isPending || ctx.spy(backendActiveAtom)
@@ -74,8 +72,6 @@ export const $dwnld = atom(null, "dwnld").pipe(
     received: atom<number | null>(null, `${name}.received`),
     total: atom<number | null>(null, `${name}.total`),
     bytesPerSecond: atom<number | null>(null, `${name}.bytesPerSecond`),
-    // Set the moment the stop button is pressed, before the backend finishes
-    // closing sockets and deleting partial files.
     cancelling: atom(false, `${name}.cancelling`),
   }))
 )
@@ -105,7 +101,6 @@ export type PrefetchProgressPayload = {
   percentage: number,
 }
 
-/** Watchdog for a lost IPC reply; the work itself can take minutes. */
 const PREFETCH_WATCHDOG_MS = 15 * 60_000
 
 let prefetchWatcher: ReturnType<typeof setInterval> | null = null
@@ -123,10 +118,6 @@ function stopPrefetchWatcher() {
   }
 }
 
-/**
- * Poll the backend during an install: a second call returns a running snapshot,
- * and a lost IPC reply must not leave Play locked.
- */
 function watchPrefetch(ctx: Ctx) {
   if (prefetchWatcher) return
 
@@ -182,10 +173,6 @@ function schedulePrefetchWatcher(ctx: Ctx) {
   }, 3000)
 }
 
-/**
- * Per-server background installs; a failure or watchdog timeout unlocks Play so
- * the launch retries and shows the real error.
- */
 export const $prefetch = atom(null, "prefetch").pipe(
   withAssign((_, name) => ({
     states: atom<Record<string, PrefetchState>>({}, `${name}.states`),
@@ -199,7 +186,6 @@ export const $prefetch = atom(null, "prefetch").pipe(
       const states = ctx.get($prefetch.states)
       const current = states[server]
 
-      // An older "still running" snapshot must not downgrade a finished state.
       if (current?.ready && !state.ready) return
 
       $prefetch.states(ctx, { ...states, [server]: { ...state, server } })
@@ -235,8 +221,6 @@ export const $prefetch = atom(null, "prefetch").pipe(
     }, `${name}.progress`),
 
     start: reatomAsync(async (ctx, server?: string) => {
-      // Show pending immediately: Rust reports progress only after resolving
-      // the server.
       if (server) {
         const states = ctx.get($prefetch.states)
 
@@ -296,7 +280,6 @@ export const startPlay = reatomAsync(async (ctx) => {
     $game.refresh(ctx)
     $content.check(ctx)
 
-    // A successful launch clears a stale prefetch error badge for this server.
     const server = ctx.get($playTarget)
     if (server) {
       $prefetch.apply(ctx, { server, minecraft: null, running: false, ready: true, error: null })
@@ -336,8 +319,6 @@ export const $game = atom(null, "game").pipe(
       $game.pid(ctx, pid ?? null)
       return pid ?? null
     }, `${name}.refresh`),
-    // Game state comes from Rust events: the game outlives the window, so a
-    // watcher in the UI would miss it.
     listen: action((ctx) => {
       listenEvent<number>("game-started", (pid) => {
         $game.pid(ctx, pid)
@@ -371,8 +352,6 @@ export const $game = atom(null, "game").pipe(
 )
 
 export const cancelPlay = reatomAsync(async (ctx) => {
-  // Freeze the bar at once: an advancing bar while stopping reads as a dead
-  // button.
   batch(ctx, () => {
     $dwnld.cancelling(ctx, true)
     $dwnld.msg(ctx, m.toast_download_stopping())
@@ -402,7 +381,6 @@ export type CleanupReport = {
   removed: string[],
 }
 
-/** Disk usage and catalog-based cleanup of unused runtimes/content. */
 export const $disk = atom(null, "disk").pipe(
   withAssign((_, name) => ({
     usage: reatomAsync(async (ctx) => {
@@ -439,14 +417,13 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
 
       const status = data?.data
 
-      // A momentary empty snapshot (panel hiccup) must not wipe the known list.
-      if (!status?.servers || Object.keys(status.servers).length === 0)
+      if (!status?.servers || Object.keys(status.servers).length === 0) {
         throw new Error(m.toast_servers_unavailable())
+      }
 
       return status
     }, {
       name: `${name}.fetch`,
-      // A failed status request used to leave an empty list with Play enabled.
       onReject: (_ctx, error) => {
         toast.error(String(error))
       },
@@ -454,8 +431,6 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
         const current = ctx.get($serverStatus.selected)
 
         if (!current || !res.servers[current]?.available) {
-          // Restore the last explicit choice across restarts, then the network
-          // default, then any online server.
           const remembered = localStorage.getItem(REMEMBERED_SERVER_KEY)
           const next =
             (remembered && res.servers[remembered]?.available ? remembered : null) ??
@@ -480,7 +455,6 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
           if (!raw) return;
 
           if (raw[shortName]?.available) {
-            // Clicking the selected server is a no-op: no second install.
             if (ctx.get(target) === shortName) return
 
             target(ctx, shortName);
@@ -491,18 +465,16 @@ export const $serverStatus = atom(null, "serverStatus").pipe(
     )
   }))
 )
+
 export type BundleState = "ready" | "outdated" | "missing"
 
-/** Bundle keys are versioned once the manifest carries client versions. */
 export function serverBundleKey(server: string, minecraft?: string | null): string {
   return minecraft ? `server:${server}:${minecraft}` : `server:${server}`
 }
-
 export function baseBundleKey(minecraft?: string | null): string {
   return minecraft ? `base:${minecraft}` : "base"
 }
 
-/** Bundle state for one server, including the legacy unversioned keys. */
 export function contentStateFor(
   bundles: Record<string, BundleState>,
   server: string,
@@ -517,29 +489,48 @@ export function contentStateFor(
   )
 }
 
-/**
- * Installed content per bundle, from the last successful sync:
- * missing = first install needed, outdated = bundle version changed.
- */
+type BundleStates = Record<string, BundleState>
+
+type ContentOverviewPayload = {
+  bundles?: BundleStates
+  servers?: Record<string, BundleStates>
+}
+
+let contentCheckSeq = 0
+
 export const $content = atom(null, "content").pipe(
   withAssign((_, name) => ({
-    bundles: atom<Record<string, BundleState>>({}, `${name}.bundles`),
+    bundles: atom<BundleStates>({}, `${name}.bundles`),
+    byServer: atom<Record<string, BundleStates>>({}, `${name}.byServer`),
     check: reatomAsync(async (ctx) => {
+      const requestId = ++contentCheckSeq
       const server = ctx.get($playTarget)
+      const serverIds = Object.keys(ctx.get($serverStatus.fetch.dataAtom)?.servers ?? {})
+      if (server && !serverIds.includes(server)) serverIds.push(server)
+
       const data = await ctx.schedule(() =>
-        invoke<{ bundles: Record<string, BundleState> }>("content_overview", { server })
+        invoke<ContentOverviewPayload>("content_overview", { server, servers: serverIds })
       )
 
+      if (requestId !== contentCheckSeq) return data?.bundles ?? {}
+
       const bundles = data?.bundles ?? {}
-      $content.bundles(ctx, bundles)
+      const byServer = data?.servers && Object.keys(data.servers).length > 0
+        ? data.servers
+        : server
+          ? { [server]: bundles }
+          : {}
+
+      $content.byServer(ctx, byServer)
+      $content.bundles(ctx, server ? byServer[server] ?? bundles : bundles)
       return bundles
     }, `${name}.check`),
     state: atom((ctx): BundleState => {
       const target = ctx.spy($playTarget)
       const data = ctx.spy($serverStatus.fetch.dataAtom)
-      const bundles = ctx.spy($content.bundles)
+      const byServer = ctx.spy($content.byServer)
+      const bundles = target ? byServer[target] ?? {} : {}
 
-      // Unknown (no manifest yet or API error) must not block Play.
       if (!target || Object.keys(bundles).length === 0) return "ready"
 
       const minecraft = data?.servers[target]?.runtime?.minecraft
@@ -548,13 +539,8 @@ export const $content = atom(null, "content").pipe(
   }))
 )
 
-/**
- * Network default: the server the API marks with `default` (lobby), with a
- * local fallback for an older API or an empty flag.
- */
 export const $defaultServer = atom((ctx) => {
   const data = ctx.spy($serverStatus.fetch.dataAtom)
-
   return data?.servers ? defaultServerOf(data.servers) : null
 }, "defaultServer")
 
@@ -568,11 +554,6 @@ export function defaultServerOf(
   return entries.find(([, server]) => server.available)?.[0] ?? null
 }
 
-/**
- * Server the game joins: the explicit choice while it is online, otherwise the
- * network default, otherwise the first available one. `null` lets the backend
- * resolve the catalog default.
- */
 export const $playTarget = atom((ctx) => {
   const data = ctx.spy($serverStatus.fetch.dataAtom)
   const selected = ctx.spy($serverStatus.selected)

@@ -22,7 +22,6 @@ const Play = () => {
   const gamePid = useAtomAccessor($game.pid)
   const target = useAtomAccessor($playTarget)
 
-  // Content status depends on the selected server, so it is re-checked on change.
   createEffect(() => {
     target()
     $content.check(ctx)
@@ -31,8 +30,6 @@ const Play = () => {
   onMount(() => {
     $game.refresh(ctx)
 
-    // Tauri events do the real work; polling is only a safety net for a missed
-    // event and is throttled while the window is hidden.
     const timer = setInterval(() => $game.refresh(ctx), 5000)
     const onVisible = () => {
       if (document.visibilityState === "visible") $game.refresh(ctx)
@@ -156,8 +153,6 @@ const PlayButton = () => {
     return key ? states()[key] : undefined
   }
 
-  // Play is never locked by a background install: a launch cancels the prefetch
-  // and takes over.
   const preparing = () => {
     const state = current()
     return Boolean(state && (state.running || (!state.ready && !state.error)))
@@ -293,39 +288,40 @@ const NewsTile = () => {
           <button
             type="button"
             class="group flex size-full min-h-0 flex-1 flex-col text-left
-              focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-green-400"
+              focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-green-400"
             onClick={() => open(`${import.meta.env.VITE_APP_URL}/news/${data().id}`)}
           >
-          <div class="relative min-h-32 w-full flex-1 overflow-hidden bg-neutral-800">
-            <Show
-              when={hasImage(data().imageUrl)}
-              fallback={
-                <div class="flex size-full items-center justify-center bg-linear-to-br from-neutral-800 to-neutral-900">
-                  <img src="/favicon-96x96.png" alt="" class="size-10 opacity-70" />
-                </div>
-              }
-            >
-              <img
-                src={data().imageUrl}
-                alt=""
-                class="size-full object-cover duration-300 group-hover:scale-[1.03]"
-                onError={() => setFailedImage(true)}
-              />
-            </Show>
-            <div class="absolute inset-0 bg-linear-to-t from-neutral-950/80 via-transparent to-transparent" />
-            <span class="absolute left-3 top-3 rounded-full bg-neutral-900/80 px-2.5 py-1
+            <div class="relative min-h-32 w-full flex-1 overflow-hidden bg-neutral-800">
+              <Show
+                when={hasImage(data().imageUrl)}
+                fallback={
+                  <div class="flex size-full items-center justify-center bg-linear-to-br from-neutral-800 to-neutral-900">
+                    <img src="/favicon-96x96.png" alt="" class="size-10 opacity-70" />
+                  </div>
+                }
+              >
+                <img
+                  src={data().imageUrl}
+                  alt=""
+                  class="size-full object-cover duration-300 group-hover:scale-[1.03]"
+                  onError={() => setFailedImage(true)}
+                />
+              </Show>
+              <div class="absolute inset-0 bg-linear-to-t from-neutral-950/80 via-transparent to-transparent" />
+              <span class="absolute left-3 top-3 rounded-full bg-neutral-900/80 px-2.5 py-1
               text-xs font-medium text-neutral-300">
-              {m.main_news_label()}
-            </span>
-          </div>
-          <div class="flex shrink-0 flex-col gap-2 p-4">
-            <p class="line-clamp-2 text-base font-semibold leading-5 text-neutral-50">
-              {data().title}
-            </p>
-            <span class="inline-flex items-center gap-1 text-sm font-medium text-green-400 duration-150 group-hover:text-green-300">
-              {m.news_read_more()} <span aria-hidden="true">→</span>
-            </span>
-          </div>
+                {m.main_news_label()}
+              </span>
+            </div>
+            <div class="flex shrink-0 flex-col gap-2 p-4">
+              <p class="line-clamp-2 text-base font-semibold leading-5 text-neutral-50">
+                {data().title}
+              </p>
+              <span class="inline-flex items-center gap-1 text-sm font-medium
+              text-green-400 duration-150 group-hover:text-green-300">
+                {m.news_read_more()} <span aria-hidden="true">→</span>
+              </span>
+            </div>
           </button>
         </CardWithBorder>
       )}
@@ -422,17 +418,17 @@ const ServerHero = () => {
 const ServersListItem: Component<StatusPayload & { shortName: string }> = (props) => {
   const ctx = useCtx();
   const selected = useAtomAccessor($serverStatus.selected);
-  const bundles = useAtomAccessor($content.bundles);
+  const bundlesByServer = useAtomAccessor($content.byServer);
   const states = useAtomAccessor($prefetch.states);
   const percents = useAtomAccessor($prefetch.percent);
   const launching = useAtomAccessor($dwnld.isActive);
   const gamePid = useAtomAccessor($game.pid);
 
   const contentState = () =>
-    contentStateFor(bundles(), props.shortName, props.runtime?.minecraft)
+    contentStateFor(bundlesByServer()[props.shortName] ?? {}, props.shortName, props.runtime?.minecraft)
+
   const install = () => states()[props.shortName];
   const installing = () => install()?.running === true;
-  // A launch cancels the background install on purpose: not a failure.
   const failed = () => {
     const error = install()?.error
     return Boolean(error) && !isCancelled(error)
@@ -445,9 +441,8 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
     if (props.available && !locked()) $serverStatus.selected.select(ctx, props.shortName)
   }
 
-  // Downloads start only from an explicit click: selecting a server never
-  // installs anything in the background.
-  const downloadable = () => props.available && !installing() && !locked() && contentState() !== "ready";
+  const downloadable = () =>
+    props.available && !installing() && !locked() && contentState() !== "ready";
   const download = () => {
     if (!downloadable()) return
     $prefetch.start(ctx, props.shortName)
@@ -525,7 +520,8 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
               ? m.main_preparing_percent({ percent: String(percent()) })
               : props.available
                 ? m.main_server_players({ count: String(props.online) })
-                : m.main_server_offline()}
+                : m.main_server_offline()
+            }
           </p>
           <Show when={props.available && !installing() && contentState() !== "ready"}>
             <p class="text-xs font-medium text-gold">

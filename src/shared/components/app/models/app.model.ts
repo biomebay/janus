@@ -12,22 +12,11 @@ import { m } from "../../../../paraglide/messages";
 import { toast } from "solid-sonner";
 import { $auth, hasStoredSession } from "../../auth/models/auth.model";
 
-// Re-check the pack when the target changes, not on every status poll.
-//
-// Cross-model subscriber on purpose: main.model cannot import $pack because
-// pack.model imports $playTarget from main.model.
-let lastPackTarget: string | null = null
-
-$serverStatus.fetch.onFulfill.onCall((ctx) => {
-  const target = ctx.get($playTarget)
-
-  if (target === lastPackTarget) return
-
-  lastPackTarget = target
+$playTarget.onChange((ctx, target) => {
+  if (!target) return
   $pack.check(ctx)
 })
 
-// Debug logging follows the API session or the local settings switch.
 let disconnectLogger: (() => void) | null = null
 
 function applyDebugMode(ctx: Ctx, enabled: boolean) {
@@ -36,7 +25,6 @@ function applyDebugMode(ctx: Ctx, enabled: boolean) {
 
     import("@reatom/logger")
       .then(({ connectLogger }) => {
-        // The switch may have been turned off while the chunk was loading.
         if (!ctx.get($settings.debug)) return
 
         if (!disconnectLogger) {
@@ -69,17 +57,11 @@ export const $app = atom(null, "app").pipe(
       $app.initAppInfo(ctx)
       applyDebugMode(ctx, ctx.get($settings.debug))
 
-      // The game outlives the launcher, so pick up its state on every start.
       $game.listen(ctx)
       $game.refresh(ctx).then((pid) => {
         if (pid) toast.info(m.toast_game_running())
       })
 
-      // The route is set before the ready flag: flipping ready re-renders the
-      // router synchronously, and doing it the other way round shows the main
-      // screen for a frame on the first launch.
-      // A deep link (`/news`) must survive the session restore; the launcher
-      // only has the main screen and news, so anything else lands on `/`.
       const startPath = window.location.pathname === '/news' ? '/news' : '/'
 
       const ready = (path: string) => {
@@ -97,7 +79,6 @@ export const $app = atom(null, "app").pipe(
         ready('/auth')
       }
 
-      // The token lives in the OS keychain; the API decides whether it is still valid.
       $auth.basic.restore(ctx)
         .then((session) => {
           if (session?.debug) $settings.debug(ctx, true)
@@ -142,6 +123,7 @@ export const $appState = atom(null, "appState").pipe(
     channel: atom<string>("", `${name}.channel`),
     isLoading: atom((ctx) => {
       const isInited = ctx.spy($globalState.isInited);
+
       // Only the very first fetch may cover the UI: background refreshes (focus,
       // 60s poll) must not flip the whole launcher into a loading state.
       const isFirstLoad =

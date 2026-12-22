@@ -1,6 +1,8 @@
 //! Disk usage and cleanup of unused runtimes, mods, packs and JREs.
 
-use super::catalog::{fetch_catalog, fetch_content_manifest, read_content_state, ServerInstall};
+use super::catalog::{
+  fetch_catalog, fetch_content_manifest, read_content_state, ContentManifest, ContentState, ServerInstall,
+};
 use crate::common::{
   get_game_dir, layout_server, safe_content_path, server_game_dir, servers_dir, shared_assets_dir,
   shared_content_dir, shared_java_dir, shared_libraries_dir, shared_runtimes_dir,
@@ -14,29 +16,64 @@ use tauri::AppHandle;
 #[serde(rename_all = "camelCase")]
 pub struct ContentOverview {
   bundles: std::collections::HashMap<String, String>,
+  servers: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+}
+
+fn bundle_states(manifest: &ContentManifest, state: &ContentState) -> std::collections::HashMap<String, String> {
+  manifest
+    .bundles
+    .iter()
+    .map(|(name, info)| {
+      let status = match state.bundles.get(name) {
+        Some(version) if version == &info.version => "ready",
+        Some(_) => "outdated",
+        None => "missing",
+      };
+
+      (name.clone(), status.to_string())
+    })
+    .collect()
 }
 
 #[tauri::command]
-pub async fn content_overview(app: AppHandle, server: Option<String>) -> Result<ContentOverview, String> {
+pub async fn content_overview(
+  app: AppHandle,
+  server: Option<String>,
+  servers: Option<Vec<String>>,
+) -> Result<ContentOverview, String> {
   let game_dir = get_game_dir();
   let manifest = fetch_content_manifest(&app, None).await?;
   let server = server
     .map(|value| value.trim().to_ascii_lowercase())
     .filter(|value| crate::commands::valid_server_id(value));
-  let state = read_content_state(&game_dir, layout_server(server.as_deref()));
-  let mut bundles = std::collections::HashMap::new();
 
-  for (name, info) in &manifest.bundles {
-    let status = match state.bundles.get(name) {
-      Some(version) if version == &info.version => "ready",
-      Some(_) => "outdated",
-      None => "missing",
-    };
+  let mut server_ids: Vec<String> = servers
+    .unwrap_or_default()
+    .into_iter()
+    .map(|value| value.trim().to_ascii_lowercase())
+    .filter(|value| crate::commands::valid_server_id(value))
+    .collect();
 
-    bundles.insert(name.clone(), status.to_string());
+  if let Some(id) = server.as_ref() {
+    server_ids.push(id.clone());
   }
 
-  Ok(ContentOverview { bundles })
+  server_ids.sort();
+  server_ids.dedup();
+
+  let mut per_server = std::collections::HashMap::new();
+  for id in server_ids {
+    let state = read_content_state(&game_dir, &id);
+    per_server.insert(id, bundle_states(&manifest, &state));
+  }
+
+  let selected_state = read_content_state(&game_dir, layout_server(server.as_deref()));
+  let bundles = server
+    .as_ref()
+    .and_then(|id| per_server.get(id).cloned())
+    .unwrap_or_else(|| bundle_states(&manifest, &selected_state));
+
+  Ok(ContentOverview { bundles, servers: per_server })
 }
 
 fn directory_size(path: &Path) -> u64 {
