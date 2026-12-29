@@ -10,6 +10,7 @@ use uuid::Uuid;
 const KEYRING_SERVICE: &str = "janus";
 const KEYRING_ACCOUNT: &str = "session-token";
 const DEVICE_KEY_ACCOUNT: &str = "device-key";
+const TRUSTED_DEVICE_ACCOUNT: &str = "trusted-device";
 
 fn entry() -> Result<Entry, String> {
   Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(|e| format!("keyring: {e}"))
@@ -28,6 +29,28 @@ pub fn delete_token() -> Result<(), String> {
     Ok(()) => Ok(()),
     Err(keyring::Error::NoEntry) => Ok(()),
     Err(e) => Err(format!("keyring delete: {e}")),
+  }
+}
+
+fn trusted_device_entry() -> Result<Entry, String> {
+  Entry::new(KEYRING_SERVICE, TRUSTED_DEVICE_ACCOUNT).map_err(|e| format!("keyring: {e}"))
+}
+
+fn load_trusted_device() -> Option<String> {
+  trusted_device_entry().ok()?.get_password().ok()
+}
+
+fn save_trusted_device(token: &str) -> Result<(), String> {
+  trusted_device_entry()?
+    .set_password(token)
+    .map_err(|e| format!("keyring trusted device save: {e}"))
+}
+
+fn delete_trusted_device() -> Result<(), String> {
+  match trusted_device_entry()?.delete_credential() {
+    Ok(()) => Ok(()),
+    Err(keyring::Error::NoEntry) => Ok(()),
+    Err(e) => Err(format!("keyring trusted device delete: {e}")),
   }
 }
 
@@ -91,6 +114,8 @@ struct LoginPayload {
   expires_at: String,
   #[serde(default)]
   debug: Option<bool>,
+  #[serde(default)]
+  trusted_device: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -274,20 +299,56 @@ async fn post_enroll(
   Ok((status, body))
 }
 
-/// Signs a Velocity challenge; the private key never leaves this process.
-pub(crate) fn sign_attestation(nickname: &str, server: &str, nonce: &str) -> Result<String, String> {
+fn current_device_id() -> Result<String, String> {
+  read_device_info()
+    .map(|info| info.device_id)
+    .ok_or_else(|| "device metadata is missing".to_string())
+}
+
+fn sign_attestation_canonical(canonical: &str) -> Result<String, String> {
   let seed = load_device_key().ok_or_else(|| "device key is missing".to_string())?;
-  let info = read_device_info().ok_or_else(|| "device metadata is missing".to_string())?;
   let key = signing_key(&seed)?;
-  let canonical = format!(
-    "biomebay-attest-v1|{}|{}|{}|{}",
+
+  Ok(STANDARD.encode(key.sign(canonical.as_bytes()).to_bytes()))
+}
+
+fn attestation_canonical_v2(
+  nonce: &str,
+  nickname: &str,
+  server: &str,
+  device_id: &str,
+  loader: &str,
+  mods_digest: &str,
+) -> String {
+  format!(
+    "biomebay-attest-v2|{}|{}|{}|{}|{}|{}",
     nonce,
     nickname.to_lowercase(),
     server.to_lowercase(),
-    info.device_id
+    device_id,
+    loader.to_lowercase(),
+    mods_digest.to_lowercase(),
+  )
+}
+
+/// v2 signature: binds the runtime loader and the normalized mod-list digest.
+pub(crate) fn sign_attestation_v2(
+  nickname: &str,
+  server: &str,
+  nonce: &str,
+  loader: &str,
+  mods_digest: &str,
+) -> Result<String, String> {
+  let canonical = attestation_canonical_v2(
+    nonce,
+    nickname,
+    server,
+    &current_device_id()?,
+    loader,
+    mods_digest,
   );
 
-  Ok(STANDARD.encode(key.sign(canonical.as_bytes()).to_bytes()))
+  sign_attestation_canonical(&canonical)
 }
 
 #[tauri::command]
@@ -297,9 +358,14 @@ pub fn device_info() -> Option<DeviceInfo> {
 
 #[tauri::command]
 pub async fn auth_login(nickname: String, password: String) -> Result<LoginOutcome, String> {
+  let mut body = serde_json::json!({ "nickname": nickname, "password": password });
+  if let Some(trusted_device) = load_trusted_device() {
+    body["trusted_device"] = serde_json::json!(trusted_device);
+  }
+
   let response = http()?
     .post(format!("{}/auth/client/login", api_base()))
-    .json(&serde_json::json!({ "nickname": nickname, "password": password }))
+    .json(&body)
     .send()
     .await
     .map_err(|e| {
@@ -353,10 +419,19 @@ pub async fn auth_login(nickname: String, password: String) -> Result<LoginOutco
 }
 
 #[tauri::command]
-pub async fn auth_login_2fa(challenge: String, code: String) -> Result<AuthSession, String> {
+pub async fn auth_login_2fa(
+  challenge: String,
+  code: String,
+  remember_device: Option<bool>,
+) -> Result<AuthSession, String> {
+  let mut body = serde_json::json!({ "challenge": challenge, "code": code });
+  if let Some(remember_device) = remember_device {
+    body["remember_device"] = serde_json::json!(remember_device);
+  }
+
   let response = http()?
     .post(format!("{}/auth/client/login/2fa", api_base()))
-    .json(&serde_json::json!({ "challenge": challenge, "code": code }))
+    .json(&body)
     .send()
     .await
     .map_err(|e| {
@@ -379,6 +454,19 @@ pub async fn auth_login_2fa(challenge: String, code: String) -> Result<AuthSessi
     .data;
 
   save_token(&payload.token)?;
+  match (remember_device, payload.trusted_device.as_deref()) {
+    (Some(true), Some(token)) => {
+      if let Err(error) = save_trusted_device(token) {
+        crate::diag::info(format!("trusted device save failed: {error}"));
+      }
+    }
+    (Some(false), _) => {
+      if let Err(error) = delete_trusted_device() {
+        crate::diag::info(format!("trusted device delete failed: {error}"));
+      }
+    }
+    _ => {}
+  }
   let device_status = ensure_device(&payload.token).await
     .ok()
     .map(|info| info.status);
@@ -705,8 +793,8 @@ pub(crate) async fn request_join_ticket_coded(
         return Err(TicketError::new(
           "DEVICE_INACTIVE",
           crate::tr!(
-            "Устройство лаунчера не подтверждено. Подтвердите его на app.fasberry.fun -> Настройки -> Устройства",
-            "This launcher device is not approved. Approve it at app.fasberry.fun -> Settings -> Devices"
+            "Устройство лаунчера не подтверждено. Подтвердите его на app.biomebay.gg -> Настройки -> Устройства",
+            "This launcher device is not approved. Approve it at app.biomebay.gg -> Settings -> Devices"
           )
           .to_string(),
         ));
@@ -745,6 +833,44 @@ pub(crate) async fn request_join_ticket_coded(
     .data;
 
   Ok(payload.ticket)
+}
+
+fn server_runtime(server: &serde_json::Value) -> Option<crate::runtime::RuntimeDescriptor> {
+  let value = server.get("runtime")?.clone();
+  serde_json::from_value(value).ok()
+}
+
+/// True when the target server's client runtime, assets and content are on disk.
+fn server_prepared(
+  game_dir: &std::path::Path,
+  server: &str,
+  runtime: &crate::runtime::RuntimeDescriptor,
+) -> bool {
+  if !crate::common::valid_server_id(server) {
+    return false;
+  }
+
+  let paths = crate::runtime::RuntimePaths::new(game_dir, runtime);
+
+  if !paths.client.is_file() || !paths.version_json.is_file() {
+    return false;
+  }
+  if !runtime.is_vanilla() && !paths.loader_json.is_file() {
+    return false;
+  }
+
+  let Ok(manifest) = crate::common::read_json::<crate::mojang::VersionManifest>(&paths.version_json) else {
+    return false;
+  };
+  let assets = crate::common::shared_assets_dir(game_dir);
+  let index = assets.join("indexes").join(format!("{}.json", manifest.asset_index.id));
+
+  if !index.is_file() || !assets.join("objects").is_dir() {
+    return false;
+  }
+
+  crate::common::server_game_dir(game_dir, server).is_dir()
+    && crate::common::server_state_dir(game_dir, server).join("content.state.json").is_file()
 }
 
 /// Compact public status/news/account payload for the in-game Biomebay menu.
@@ -789,11 +915,27 @@ pub(crate) async fn launcher_panel(
     })
     .or_else(|| server_map.keys().next().cloned());
 
+  let game_dir = crate::common::get_game_dir();
+  let active_runtime_key = launch_server
+    .filter(|id| server_map.contains_key(*id))
+    .or(current.as_deref())
+    .and_then(|id| server_map.get(id))
+    .and_then(server_runtime)
+    .map(|runtime| runtime.key());
+
   let mut servers: Vec<serde_json::Value> = server_map
     .iter()
     .map(|(id, server)| {
       let available = server.get("available").and_then(serde_json::Value::as_bool).unwrap_or(false);
       let is_current = current.as_deref() == Some(id.as_str());
+      let runtime = server_runtime(server);
+      let minecraft = runtime.as_ref().map(|runtime| runtime.minecraft.clone()).unwrap_or_default();
+      let same_runtime = runtime
+        .as_ref()
+        .is_some_and(|runtime| Some(runtime.key()) == active_runtime_key);
+      let prepared = runtime
+        .as_ref()
+        .is_some_and(|runtime| server_prepared(&game_dir, id, runtime));
       serde_json::json!({
         "id": id,
         "name": server.get("fullname").and_then(serde_json::Value::as_str).unwrap_or(id),
@@ -804,7 +946,11 @@ pub(crate) async fn launcher_panel(
         "status": server.get("status").and_then(serde_json::Value::as_str).unwrap_or("offline"),
         "description": server.get("description").and_then(serde_json::Value::as_str).unwrap_or(""),
         "current": is_current,
-        "joinable": is_current && available,
+        "joinable": available,
+        "minecraft": minecraft,
+        "sameRuntime": same_runtime,
+        "prepared": prepared,
+        "profile": crate::commands::panel_profile(id),
       })
     })
     .collect();
@@ -938,4 +1084,24 @@ pub async fn auth_logout() -> Result<(), String> {
   }
 
   delete_token()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::attestation_canonical_v2;
+
+  #[test]
+  fn attestation_canonical_layout_matches_gate() {
+    assert_eq!(
+      attestation_canonical_v2(
+        "nonce",
+        "Steve",
+        "Bisquite",
+        "device-1",
+        "Fabric",
+        "a".repeat(64).as_str()
+      ),
+      format!("biomebay-attest-v2|nonce|steve|bisquite|device-1|fabric|{}", "a".repeat(64))
+    );
+  }
 }

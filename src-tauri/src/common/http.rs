@@ -5,7 +5,7 @@ include!(concat!(env!("OUT_DIR"), "/build_env.rs"));
 
 pub fn api_base() -> &'static str {
   if API_BASE_OVERRIDE.is_empty() {
-    "https://api.fasberry.fun"
+    "https://api.biomebay.gg"
   } else {
     API_BASE_OVERRIDE
   }
@@ -13,29 +13,32 @@ pub fn api_base() -> &'static str {
 
 pub fn volume_base() -> &'static str {
   if VOLUME_BASE_OVERRIDE.is_empty() {
-    "https://volume.fasberry.fun"
+    "https://volume.biomebay.gg"
   } else {
     VOLUME_BASE_OVERRIDE
   }
 }
 
-fn https_host(url: &str) -> Option<&str> {
-  let rest = url.strip_prefix("https://")?;
-  let host = rest.split(['/', '?', '#']).next()?;
-  // Reject userinfo and strip a port before comparing hosts.
-  let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-  let host = host.split(':').next()?;
+fn https_origin(url: &str) -> Option<(String, u16)> {
+  let parsed = reqwest::Url::parse(url).ok()?;
 
-  (!host.is_empty()).then_some(host)
+  if parsed.scheme() != "https" {
+    return None;
+  }
+
+  let host = parsed.host_str()?.to_ascii_lowercase();
+  let port = parsed.port_or_known_default()?;
+
+  Some((host, port))
 }
 
-/// Only exact API host gets the session token; volume is S3 and rejects bearer headers.
+/// Only exact API origin gets the session token; volume is S3 and rejects bearer headers.
 pub fn needs_auth(url: &str) -> bool {
-  let Some(host) = https_host(url) else {
+  let Some(origin) = https_origin(url) else {
     return false;
   };
 
-  Some(host) == https_host(api_base())
+  https_origin(api_base()).is_some_and(|api| origin == api)
 }
 
 pub fn http_client() -> Result<&'static reqwest::Client, String> {
@@ -95,9 +98,12 @@ mod tests {
   #[test]
   fn only_api_requests_carry_the_session_token() {
     assert!(needs_auth(&format!("{}/server/status", api_base())));
+    assert!(needs_auth("https://api.biomebay.gg:443/status"));
     assert!(!needs_auth(&format!("{}/static/arts/1.png", volume_base())));
-    assert!(!needs_auth("https://api.fasberry.fun.attacker.tld/status"));
-    assert!(!needs_auth("http://api.fasberry.fun/status"));
+    assert!(!needs_auth("https://api.biomebay.gg.attacker.tld/status"));
+    assert!(!needs_auth("https://api.biomebay.gg:444/status"));
+    assert!(!needs_auth("https://evil.example\\@api.biomebay.gg/status"));
+    assert!(!needs_auth("http://api.biomebay.gg/status"));
   }
 }
 

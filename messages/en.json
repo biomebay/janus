@@ -21,6 +21,7 @@
   "auth_2fa_code": "Code or backup code",
   "auth_2fa_placeholder": "000000 or XXXXX-XXXXX",
   "auth_2fa_submit": "Confirm",
+  "auth_2fa_remember_device": "Remember this device for 30 days",
   "auth_2fa_invalid": "Invalid code",
   "auth_device_pending_hint": "This device is waiting for approval. Approve it in the settings on the website.",
   "auth_device_pending_open": "Open website",

@@ -116,6 +116,7 @@ export const $authState = atom(null, "authState").pipe(
       withAssign((_, name) => ({
         challenge: atom<string | null>(null, `${name}.challenge`).pipe(withReset()),
         code: atom("", `${name}.code`).pipe(withReset()),
+        rememberDevice: atom(false, `${name}.rememberDevice`).pipe(withReset()),
       }))
     )
   }))
@@ -172,14 +173,16 @@ export const $auth = atom(null, "auth").pipe(
           if (!challenge || code.length < 6) return null
 
           try {
+            const rememberDevice = ctx.get($authState.twoFactor.rememberDevice)
             const session = await ctx.schedule(() =>
-              invoke<AuthSession>("auth_login_2fa", { challenge, code })
+              invoke<AuthSession>("auth_login_2fa", { challenge, code, rememberDevice })
             )
 
             persistSession(session)
             $auth.basic.msg(ctx, { value: m.auth_entering(), type: "success" })
             $authState.twoFactor.challenge.reset(ctx)
             $authState.twoFactor.code.reset(ctx)
+            $authState.twoFactor.rememberDevice.reset(ctx)
             window.location.href = "/"
 
             return session

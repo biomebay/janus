@@ -35,6 +35,7 @@ const AuthMessage = () => {
 const AuthTwoFactorForm = () => {
   const ctx = useCtx();
   const code = useAtomAccessor($authState.twoFactor.code);
+  const rememberDevice = useAtomAccessor($authState.twoFactor.rememberDevice);
   const pending = useAtomAccessor($auth.basic.twoFactor.statusesAtom);
 
   const handleSubmit: JSX.EventHandler<HTMLFormElement, SubmitEvent> = (e) => {
@@ -45,6 +46,7 @@ const AuthTwoFactorForm = () => {
   const back = () => {
     $authState.twoFactor.challenge.reset(ctx)
     $authState.twoFactor.code.reset(ctx)
+    $authState.twoFactor.rememberDevice.reset(ctx)
     $auth.basic.msg(ctx, null)
   }
 
@@ -71,6 +73,15 @@ const AuthTwoFactorForm = () => {
           onInput={(e) => $authState.twoFactor.code(ctx, e.currentTarget.value.replace(/[^A-Za-z0-9-]/g, "").toUpperCase().slice(0, 20))}
         />
       </TextField>
+      <label class="flex items-center gap-2 text-sm text-neutral-300">
+        <input
+          type="checkbox"
+          checked={rememberDevice()}
+          onChange={(e) => $authState.twoFactor.rememberDevice(ctx, e.currentTarget.checked)}
+          class="size-4 accent-green-500"
+        />
+        {m.auth_2fa_remember_device()}
+      </label>
       <div class="flex flex-col w-full gap-3 items-center">
         <Button
           disabled={pending().isPending || code().length < 6}

@@ -25,6 +25,7 @@ pub fn path_display() -> String {
 
 fn write(level: &str, message: &str) {
   ensure_dir();
+  let message = crate::redact::redact_text(message);
   eprintln!("[{level}] {message}");
 
   let stamp = std::time::SystemTime::now()
@@ -51,7 +52,7 @@ pub fn error(message: impl AsRef<str>) {
 
 /// Includes the source chain so DNS/TLS/connect errors are visible.
 pub fn describe_reqwest(url: &str, error: &reqwest::Error) -> String {
-  let mut parts = vec![format!("url={url}")];
+  let mut parts = vec![format!("url={}", crate::redact::redact_url(url))];
 
   if error.is_timeout() {
     parts.push("kind=timeout".into());
@@ -66,13 +67,13 @@ pub fn describe_reqwest(url: &str, error: &reqwest::Error) -> String {
     parts.push("kind=body".into());
   }
 
-  parts.push(format!("error={error}"));
+  parts.push(format!("error={}", crate::redact::redact_text(&format!("{error}"))));
 
   let mut source = std::error::Error::source(error);
   let mut depth = 0;
 
   while let Some(cause) = source {
-    parts.push(format!("cause={cause}"));
+    parts.push(format!("cause={}", crate::redact::redact_text(&format!("{cause}"))));
     source = cause.source();
     depth += 1;
     if depth > 5 {

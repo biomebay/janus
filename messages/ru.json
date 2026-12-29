@@ -21,6 +21,7 @@
   "auth_2fa_code": "Код или резервный код",
   "auth_2fa_placeholder": "000000 или XXXXX-XXXXX",
   "auth_2fa_submit": "Подтвердить",
+  "auth_2fa_remember_device": "Запомнить это устройство на 30 дней",
   "auth_2fa_invalid": "Неверный код",
   "auth_device_pending_hint": "Устройство ожидает подтверждения. Подтвердите его в настройках на сайте.",
   "auth_device_pending_open": "Открыть сайт",
