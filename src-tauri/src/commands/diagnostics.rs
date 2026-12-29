@@ -2,127 +2,12 @@
 
 use crate::common::{get_game_dir, layout_server, server_game_dir, server_state_dir, shared_java_dir, shared_runtimes_dir};
 use serde_json::{json, Value};
+use crate::redact::{redact_json, redact_text};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const LOG_TAIL_BYTES: u64 = 2 * 1024 * 1024;
-
-fn is_ticket_char(ch: char) -> bool {
-  ch.is_ascii_lowercase() || ('2'..='7').contains(&ch)
-}
-
-fn redact_tickets(text: &str) -> String {
-  let chars: Vec<char> = text.chars().collect();
-  let mut out = String::with_capacity(text.len());
-  let mut index = 0;
-
-  while index < chars.len() {
-    if is_ticket_char(chars[index]) {
-      let start = index;
-      while index < chars.len() && is_ticket_char(chars[index]) {
-        index += 1;
-      }
-
-      if index - start == 52 && chars.get(index).is_none_or(|next| !next.is_ascii_alphanumeric()) {
-        out.push_str("[redacted-ticket]");
-      } else {
-        out.extend(&chars[start..index]);
-      }
-    } else {
-      out.push(chars[index]);
-      index += 1;
-    }
-  }
-
-  out
-}
-
-const SENSITIVE_MARKERS: &[&str] = &[
-  "bearer ",
-  "accesstoken=",
-  "clienttoken=",
-  "token=",
-  "password=",
-  "secret=",
-  "signature=",
-  "x-amz-signature=",
-  "x-amz-credential=",
-  "x-amz-security-token=",
-  "\"token\":",
-  "\"accesstoken\":",
-  "\"clienttoken\":",
-  "\"password\":",
-  "\"signature\":",
-];
-
-fn redact_markers(line: &str) -> String {
-  let lower = line.to_ascii_lowercase();
-  let mut result = String::with_capacity(line.len());
-  let mut cursor = 0;
-
-  while cursor < line.len() {
-    let next = SENSITIVE_MARKERS
-      .iter()
-      .filter_map(|marker| lower[cursor..].find(marker).map(|offset| (cursor + offset, marker.len())))
-      .min_by_key(|(offset, _)| *offset);
-
-    let Some((offset, marker_len)) = next else {
-      result.push_str(&line[cursor..]);
-      break;
-    };
-
-    let value_start = offset + marker_len;
-    result.push_str(&line[cursor..value_start]);
-
-    if value_start >= line.len() {
-      break;
-    }
-
-    // Keep JSON quoting balanced: skip whitespace and an opening quote, then
-    // replace the value up to the next delimiter.
-    let rest = &line[value_start..];
-    let leading_len = rest
-      .chars()
-      .take_while(|ch| *ch == ' ' || *ch == '"')
-      .map(char::len_utf8)
-      .sum::<usize>();
-    result.push_str(&rest[..leading_len]);
-
-    let after = &rest[leading_len..];
-    let value_len = after
-      .char_indices()
-      .find(|(_, ch)| ch.is_whitespace() || matches!(ch, '"' | ',' | '&' | ';' | ')' | ']' | '}'))
-      .map(|(idx, _)| idx)
-      .unwrap_or(after.len());
-
-    if value_len > 0 {
-      result.push_str("***");
-    }
-
-    cursor = value_start + leading_len + value_len;
-  }
-
-  result
-}
-
-/// Removes ticket hosts, bearer tokens, presigned signatures and home paths.
-pub(crate) fn redact(text: &str) -> String {
-  let mut redacted = redact_tickets(text);
-  redacted = redacted.lines().map(redact_markers).collect::<Vec<_>>().join("\n");
-
-  if let Some(home) = directories::BaseDirs::new().map(|base| base.home_dir().to_string_lossy().to_string()) {
-    if !home.is_empty() {
-      for variant in [home.clone(), home.replace('\\', "/"), home.replace('/', "\\")] {
-        if !variant.is_empty() {
-          redacted = redacted.replace(&variant, "~");
-        }
-      }
-    }
-  }
-
-  redacted
-}
 
 fn read_tail_redacted(path: &Path) -> Option<String> {
   if !path.is_file() {
@@ -147,7 +32,7 @@ fn read_tail_redacted(path: &Path) -> Option<String> {
     text.to_string()
   };
 
-  Some(redact(&text))
+  Some(redact_text(&text))
 }
 
 fn read_json_value(path: &Path) -> Option<Value> {
@@ -207,8 +92,94 @@ fn add_entry(
   zip.write_all(data).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn diagnostics_export(server: Option<String>) -> Result<String, String> {
+pub(crate) struct ClientSnapshot {
+  pub(crate) session_id: String,
+  pub(crate) client_json: String,
+  pub(crate) log: String,
+}
+
+fn run_command_timeout(command: &mut std::process::Command, timeout: std::time::Duration) -> bool {
+  let Ok(mut child) = command.spawn() else {
+    return false;
+  };
+  let started = std::time::Instant::now();
+
+  loop {
+    match child.try_wait() {
+      Ok(Some(status)) => return status.success(),
+      Ok(None) => {
+        if started.elapsed() >= timeout {
+          let _ = child.kill();
+          let _ = child.wait();
+          return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+      }
+      Err(_) => {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+      }
+    }
+  }
+}
+
+/// Captures the desktop so support sees what the player saw at report time.
+fn capture_screenshot(path: &Path) -> bool {
+  let _ = fs::remove_file(path);
+  let path_text = path.to_string_lossy().to_string();
+
+  let success = if cfg!(target_os = "windows") {
+    let escaped = path_text.replace('\'', "''");
+    let script = format!(
+      "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; \
+       $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; \
+       if ($b.Width -le 0 -or $b.Height -le 0) {{ exit 1 }}; \
+       $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; \
+       $g=[System.Drawing.Graphics]::FromImage($bmp); \
+       $g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); \
+       $bmp.Save('{escaped}',[System.Drawing.Imaging.ImageFormat]::Png); \
+       $g.Dispose(); $bmp.Dispose()"
+    );
+    let mut command = std::process::Command::new("powershell.exe");
+    crate::common::no_console(&mut command);
+    command.arg("-NoProfile").arg("-NonInteractive").arg("-Command").arg(&script);
+    run_command_timeout(&mut command, std::time::Duration::from_secs(8))
+  } else if cfg!(target_os = "macos") {
+    let mut command = std::process::Command::new("screencapture");
+    command.arg("-x").arg(&path_text);
+    run_command_timeout(&mut command, std::time::Duration::from_secs(8))
+  } else {
+    let mut captured = false;
+    for program in ["gnome-screenshot", "scrot", "import"] {
+      let mut command = std::process::Command::new(program);
+      match program {
+        "gnome-screenshot" => {
+          command.arg("-f").arg(&path_text);
+        }
+        "scrot" => {
+          command.arg(&path_text);
+        }
+        _ => {
+          command.arg("-window").arg("root").arg(&path_text);
+        }
+      }
+      if run_command_timeout(&mut command, std::time::Duration::from_secs(6)) && path.is_file() {
+        captured = true;
+        break;
+      }
+    }
+    captured
+  };
+
+  success && path.is_file() && fs::metadata(path).map(|meta| meta.len() > 0).unwrap_or(false)
+}
+
+async fn create_bundle(
+  server: Option<String>,
+  snapshot: Option<ClientSnapshot>,
+  fallback_session: &str,
+) -> Result<(String, String), String> {
   let game_dir = get_game_dir();
   let server = server
     .map(|value| value.trim().to_ascii_lowercase())
@@ -216,6 +187,15 @@ pub async fn diagnostics_export(server: Option<String>) -> Result<String, String
   let server_key = layout_server(server.as_deref()).to_string();
   let server_game = server_game_dir(&game_dir, &server_key);
   let server_state = server_state_dir(&game_dir, &server_key);
+  let session_id = snapshot
+    .as_ref()
+    .map(|item| item.session_id.trim().to_string())
+    .filter(|value| !value.is_empty())
+    .or_else(|| {
+      let current = fallback_session.trim();
+      (!current.is_empty()).then(|| current.to_string())
+    })
+    .unwrap_or_default();
 
   let mut memory = sysinfo::System::new();
   memory.refresh_memory();
@@ -235,15 +215,21 @@ pub async fn diagnostics_export(server: Option<String>) -> Result<String, String
     }
   }
 
-  let info = json!({
+  let snapshot_value = snapshot
+    .as_ref()
+    .and_then(|item| serde_json::from_str::<Value>(&item.client_json).ok());
+
+  let info = redact_json(&json!({
     "launcherVersion": crate::common::version(),
     "locale": crate::common::locale_setting(),
+    "sessionId": if session_id.is_empty() { Value::Null } else { Value::String(session_id.clone()) },
+    "client": snapshot_value.clone(),
     "os": std::env::consts::OS,
     "arch": std::env::consts::ARCH,
-    "gameDir": redact(&game_dir.display().to_string()),
+    "gameDir": redact_text(&game_dir.display().to_string()),
     "layout": read_json_value(&game_dir.join("state").join("layout.json")),
     "java": {
-      "path": redact(&java),
+      "path": redact_text(&java),
       "major": java_ver,
       "managed": list_dirs(&shared_java_dir(&game_dir)),
     },
@@ -265,7 +251,7 @@ pub async fn diagnostics_export(server: Option<String>) -> Result<String, String
       "contentMods": list_files(&server_game.join("content").join("mods"), 500),
       "resourcepacks": list_files(&server_game.join("resourcepacks"), 200),
     },
-  });
+  }));
 
   let logs_dir = game_dir.join("logs");
   fs::create_dir_all(&logs_dir).map_err(|e| e.to_string())?;
@@ -273,7 +259,33 @@ pub async fn diagnostics_export(server: Option<String>) -> Result<String, String
     .duration_since(std::time::UNIX_EPOCH)
     .map(|elapsed| elapsed.as_millis())
     .unwrap_or(0);
-  let path = logs_dir.join(format!("biomebay-diagnostics-{now}.zip"));
+  let screenshot = if snapshot.is_some() {
+    let shot_path = logs_dir.join(format!("support-screenshot-{now}.png"));
+    let bytes = if capture_screenshot(&shot_path) {
+      fs::read(&shot_path).ok()
+    } else {
+      None
+    };
+    let _ = fs::remove_file(&shot_path);
+    bytes
+  } else {
+    None
+  };
+  let safe_session: String = session_id
+    .chars()
+    .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+    .take(48)
+    .collect();
+  let file_name = if snapshot.is_some() {
+    if safe_session.is_empty() {
+      format!("biomebay-support-{now}.zip")
+    } else {
+      format!("biomebay-support-{safe_session}-{now}.zip")
+    }
+  } else {
+    format!("biomebay-diagnostics-{now}.zip")
+  };
+  let path = logs_dir.join(file_name);
   let file = fs::File::create(&path).map_err(|e| e.to_string())?;
   let mut zip = zip::ZipWriter::new(file);
 
@@ -288,12 +300,29 @@ pub async fn diagnostics_export(server: Option<String>) -> Result<String, String
     add_entry(&mut zip, "game.log", log.as_bytes())?;
   }
 
+  if let Some(snapshot) = &snapshot {
+    if let Some(value) = &snapshot_value {
+      let value = redact_json(value);
+      add_entry(&mut zip, "client.json", json_pretty(&value).as_bytes())?;
+    } else if !snapshot.client_json.trim().is_empty() {
+      add_entry(&mut zip, "client.json", redact_text(&snapshot.client_json).as_bytes())?;
+    }
+    if !snapshot.log.trim().is_empty() {
+      add_entry(&mut zip, "client.log", redact_text(&snapshot.log).as_bytes())?;
+    }
+  }
+
+  if let Some(bytes) = &screenshot {
+    add_entry(&mut zip, "screenshot.png", bytes)?;
+  }
+
   for (archive_name, source) in [
     ("layout.json", game_dir.join("state").join("layout.json")),
     ("server.json", server_state.join("server.json")),
     ("content.state.json", server_state.join("content.state.json")),
   ] {
     if let Some(value) = read_json_value(&source) {
+      let value = redact_json(&value);
       add_entry(&mut zip, archive_name, json_pretty(&value).as_bytes())?;
     }
   }
@@ -301,18 +330,37 @@ pub async fn diagnostics_export(server: Option<String>) -> Result<String, String
   zip.finish().map_err(|e| e.to_string())?;
   crate::diag::info(format!("diagnostics: exported {}", path.display()));
 
-  Ok(path.display().to_string())
+  Ok((path.display().to_string(), session_id))
+}
+
+#[tauri::command]
+pub async fn diagnostics_export(server: Option<String>) -> Result<String, String> {
+  let session = super::attest::current_session_id();
+  create_bundle(server, None, &session).await.map(|(path, _)| path)
+}
+
+pub(crate) async fn support_bundle(
+  server: Option<&str>,
+  snapshot: ClientSnapshot,
+  fallback_session: &str,
+) -> Result<(String, String), String> {
+  let fallback = if fallback_session.trim().is_empty() {
+    super::attest::current_session_id()
+  } else {
+    fallback_session.to_string()
+  };
+  create_bundle(server.map(str::to_string), Some(snapshot), &fallback).await
 }
 
 #[cfg(test)]
 mod tests {
-  use super::redact;
+  use crate::redact::redact_text as redact;
 
   #[test]
   fn redaction_hides_tickets_tokens_and_signatures() {
     let ticket = "cjwwsjerq6ytlkcf36td25zcpdcnyeaqmilxnab5ua25ru3gwzlq";
     let text = format!(
-      "server target lobby.{ticket}.play.fasberry.fun\nAuthorization: Bearer abcdef\n{{\"token\":\"secret\",\"ok\":true}}\nurl?X-Amz-Signature=deadbeef&x=1"
+      "server target lobby.{ticket}.play.biomebay.gg\nAuthorization: Bearer abcdef\n{{\"token\":\"secret\",\"ok\":true}}\nurl?X-Amz-Signature=deadbeef&x=1"
     );
     let clean = redact(&text);
 

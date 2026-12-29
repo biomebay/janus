@@ -21,6 +21,15 @@ const AUTHLIB_SHA1: &str = "0e0e66d8a4f91a26f33b9c09f5cdffce4a11f0b8";
 const AUTHLIB_URL: &str =
   "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
 
+fn valid_coordinate_part(value: &str) -> bool {
+  !value.is_empty()
+    && value.len() <= 128
+    && !value.contains("..")
+    && value
+      .chars()
+      .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '+'))
+}
+
 fn maven_path(name: &str) -> Option<String> {
   let mut parts = name.split(':');
   let group = parts.next()?;
@@ -28,12 +37,79 @@ fn maven_path(name: &str) -> Option<String> {
   let version = parts.next()?;
   let classifier = parts.next();
 
+  if parts.next().is_some()
+    || !group.split('.').all(valid_coordinate_part)
+    || !valid_coordinate_part(artifact)
+    || !valid_coordinate_part(version)
+    || classifier.is_some_and(|value| !valid_coordinate_part(value))
+  {
+    return None;
+  }
+
   let file = match classifier {
     Some(classifier) => format!("{artifact}-{version}-{classifier}.jar"),
     None => format!("{artifact}-{version}.jar"),
   };
+  let relative = format!("{}/{}/{}/{}", group.replace('.', "/"), artifact, version, file);
 
-  Some(format!("{}/{}/{}/{}", group.replace('.', "/"), artifact, version, file))
+  crate::common::safe_content_path(&relative).then_some(relative)
+}
+
+fn valid_main_class(value: &str) -> bool {
+  !value.is_empty()
+    && value.len() <= 256
+    && !value.starts_with('.')
+    && value
+      .chars()
+      .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '$'))
+}
+
+fn require_sha1(value: Option<&str>, label: &str) -> Result<String, String> {
+  let Some(value) = value else {
+    return Err(format!(
+      "{}: {label}",
+      crate::tr!("Нет контрольной суммы SHA-1", "Missing SHA-1 checksum")
+    ));
+  };
+  if !valid_sha1(value) {
+    return Err(format!(
+      "{}: {label}",
+      crate::tr!("Некорректная контрольная сумма SHA-1", "Invalid SHA-1 checksum")
+    ));
+  }
+
+  Ok(value.to_ascii_lowercase())
+}
+
+async fn fetch_sha1_sidecar(app: &AppHandle, url: &str, job: Job) -> Result<String, String> {
+  let text = with_retry(
+    app,
+    crate::tr!("Контрольная сумма библиотеки", "Library checksum"),
+    Some(job),
+    || {
+      let url = url.to_string();
+      Box::pin(async move {
+        let response = crate::common::http_get(&url).await?;
+        response
+          .error_for_status()
+          .map_err(|e| e.to_string())?
+          .text()
+          .await
+          .map_err(|e| e.to_string())
+      })
+    },
+  )
+  .await?;
+  let hash = text.split_whitespace().next().unwrap_or("").trim();
+
+  if !valid_sha1(hash) {
+    return Err(format!(
+      "{}: {url}",
+      crate::tr!("Некорректная контрольная сумма библиотеки", "Invalid library checksum")
+    ));
+  }
+
+  Ok(hash.to_ascii_lowercase())
 }
 
 pub(super) async fn install_client(
@@ -54,11 +130,11 @@ pub(super) async fn install_client(
     let artifact = &manifest.downloads.client;
 
     let installed = match artifact.sha1.as_deref() {
-      Some(expected) => {
+      Some(expected) if valid_sha1(expected) => {
         paths.client.exists()
           && crate::common::verify_sha1_async(paths.client.clone(), expected.to_string()).await
       }
-      None => paths.client.exists(),
+      _ => false,
     };
 
     if installed {
@@ -94,14 +170,14 @@ pub(super) async fn install_client(
   })
   .await?;
 
-  if let Some(expected) = &entry.sha1 {
-    if !sha1_matches(text.as_bytes(), expected) {
-      return Err(format!(
-        "{}: {}",
-        crate::tr!("Манифест версии повреждён", "Version manifest is corrupt"),
-        runtime.minecraft
-      ));
-    }
+  let expected_manifest_sha1 = require_sha1(entry.sha1.as_deref(), &runtime.minecraft)?;
+
+  if !sha1_matches(text.as_bytes(), &expected_manifest_sha1) {
+    return Err(format!(
+      "{}: {}",
+      crate::tr!("Манифест версии повреждён", "Version manifest is corrupt"),
+      runtime.minecraft
+    ));
   }
 
   fs::write(&paths.version_json, &text).map_err(|e| e.to_string())?;
@@ -109,14 +185,9 @@ pub(super) async fn install_client(
     .map_err(|e| format!("{}: {e}", crate::tr!("Манифест версии", "Version manifest")))?;
 
   let artifact = &manifest.downloads.client;
-
-  let client_ready = match artifact.sha1.as_deref() {
-    Some(expected) => {
-      paths.client.exists()
-        && crate::common::verify_sha1_async(paths.client.clone(), expected.to_string()).await
-    }
-    None => paths.client.exists(),
-  };
+  let expected_client_sha1 = require_sha1(artifact.sha1.as_deref(), &runtime.minecraft)?;
+  let client_ready = paths.client.exists()
+    && crate::common::verify_sha1_async(paths.client.clone(), expected_client_sha1.clone()).await;
 
   if !client_ready {
     let progress = Progress::new(
@@ -132,7 +203,7 @@ pub(super) async fn install_client(
       &artifact.url,
       &paths.client,
       job,
-      artifact.sha1.as_deref(),
+      Some(expected_client_sha1.as_str()),
       Some(&progress),
     )
     .await?;
@@ -233,7 +304,18 @@ pub(super) async fn install_loader(
 
       let profile = match fetched {
         Ok(profile) => profile,
-        Err(error) => return Err(error),
+        Err(error) => {
+          return Err(format!(
+            "{} ({} {} / Minecraft {}): {error}",
+            crate::tr!(
+              "Не удалось загрузить профиль загрузчика",
+              "Could not load the loader profile"
+            ),
+            runtime.loader,
+            version,
+            runtime.minecraft
+          ))
+        }
       };
 
       fs::write(&paths.loader_json, serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?)
@@ -242,9 +324,19 @@ pub(super) async fn install_loader(
     }
   };
 
+  if !valid_main_class(&profile.main_class) {
+    return Err(format!(
+      "{}: {}",
+      crate::tr!("Некорректный main class загрузчика", "Invalid loader main class"),
+      profile.main_class
+    ));
+  }
+
+  let mut profile = profile;
+  let mut profile_changed = false;
   let total = profile.libraries.len().max(1);
 
-  for (index, library) in profile.libraries.iter().enumerate() {
+  for index in 0..profile.libraries.len() {
     ensure_not_cancelled(job)?;
     sink.emit(
       app,
@@ -252,17 +344,56 @@ pub(super) async fn install_loader(
       from + ((index + 1) as f64 / total as f64) * (to - from),
     );
 
-    let Some(relative) = maven_path(&library.name) else { continue };
+    let library = profile.libraries[index].clone();
+    let relative = maven_path(&library.name).ok_or_else(|| {
+      format!(
+        "{}: {}",
+        crate::tr!("Некорректное имя библиотеки", "Invalid library name"),
+        library.name
+      )
+    })?;
     let path = crate::common::shared_libraries_dir(game_dir).join(&relative);
+    let base = library
+      .url
+      .clone()
+      .unwrap_or_else(|| "https://maven.fabricmc.net/".to_string());
 
-    if path.exists() {
-      continue;
+    if !base.starts_with("https://") {
+      return Err(format!(
+        "{}: {}",
+        crate::tr!("Некорректный URL библиотеки", "Invalid library URL"),
+        base
+      ));
     }
 
-    let base = library.url.clone().unwrap_or_else(|| "https://maven.fabricmc.net/".to_string());
     let url = format!("{}/{relative}", base.trim_end_matches('/'));
+    let expected = match library.sha1.as_deref() {
+      Some(value) => require_sha1(Some(value), &library.name)?,
+      None => {
+        let hash = fetch_sha1_sidecar(app, &format!("{url}.sha1"), job).await?;
+        profile.libraries[index].sha1 = Some(hash.clone());
+        profile_changed = true;
+        hash
+      }
+    };
 
-    download_verified(app, &url, &path, job, None, None).await?;
+    if path.exists() {
+      if crate::common::verify_sha1_async(path.clone(), expected.clone()).await {
+        continue;
+      }
+
+      let _ = fs::remove_file(&path);
+    }
+
+    download_verified(app, &url, &path, job, Some(&expected), None).await?;
+  }
+
+  if profile_changed {
+    fs::write(
+      &paths.loader_json,
+      serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
   }
 
   Ok(Some(profile))
@@ -301,21 +432,23 @@ pub(super) async fn install_libraries(
   let natives_dir = &paths.natives;
   fs::create_dir_all(natives_dir).map_err(|e| e.to_string())?;
 
-  let mut jars: Vec<(String, PathBuf, Option<String>)> = Vec::new();
-  let mut natives: Vec<(String, PathBuf, String, Option<String>)> = Vec::new();
+  let mut jars: Vec<(String, PathBuf, String)> = Vec::new();
+  let mut natives: Vec<(String, PathBuf, String, String)> = Vec::new();
 
   for library in manifest.libraries.iter().filter(|library| library_allowed(library)) {
     if let Some(artifact) = &library.downloads.artifact {
       if let Some(relative) = artifact_path(library, artifact) {
         let path = crate::common::shared_libraries_dir(game_dir).join(&relative);
-        jars.push((artifact.url.clone(), path, artifact.sha1.clone()));
+        let sha1 = require_sha1(artifact.sha1.as_deref(), &library.name)?;
+        jars.push((artifact.url.clone(), path, sha1));
       }
     }
 
     if let Some(native) = native_artifact(library) {
       if let Some(relative) = artifact_path(library, native) {
         let path = crate::common::shared_libraries_dir(game_dir).join(&relative);
-        natives.push((native.url.clone(), path, library.name.clone(), native.sha1.clone()));
+        let sha1 = require_sha1(native.sha1.as_deref(), &library.name)?;
+        natives.push((native.url.clone(), path, library.name.clone(), sha1));
       }
     }
   }
@@ -327,14 +460,14 @@ pub(super) async fn install_libraries(
 
     // Trust an existing jar only when its hash matches.
     if path.exists() {
-      if sha1.as_deref().map_or(true, |expected| crate::common::verify_sha1(path, expected)) {
+      if crate::common::verify_sha1(path, sha1) {
         continue;
       }
 
       let _ = fs::remove_file(path);
     }
 
-    download_verified(app, url, path, job, sha1.as_deref(), None).await?;
+    download_verified(app, url, path, job, Some(sha1.as_str()), None).await?;
     if index % 10 == 0 || index + 1 == jars.len() {
       sink.emit(
         app,
@@ -348,7 +481,7 @@ pub(super) async fn install_libraries(
     ensure_not_cancelled(job)?;
 
     if path.exists() {
-      if sha1.as_deref().map_or(true, |expected| crate::common::verify_sha1(path, expected)) {
+      if crate::common::verify_sha1(path, sha1) {
         extract_natives(path, natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
         continue;
       }
@@ -356,7 +489,7 @@ pub(super) async fn install_libraries(
       let _ = fs::remove_file(path);
     }
 
-    download_verified(app, url, path, job, sha1.as_deref(), None).await?;
+    download_verified(app, url, path, job, Some(sha1.as_str()), None).await?;
     extract_natives(path, natives_dir).map_err(|e| format!("{} {name}: {e}", crate::tr!("Нативы", "Natives")))?;
   }
 
@@ -425,15 +558,11 @@ pub(super) async fn install_assets(
   let index_path = crate::common::shared_assets_dir(game_dir)
     .join("indexes")
     .join(format!("{}.json", index.id));
+  let expected_index_sha1 = require_sha1(index.sha1.as_deref(), &index.id)?;
 
   // Asset index is immutable per version; reuse the cached copy on hash match.
   let cached = index_path.is_file()
-    && match index.sha1.as_deref() {
-      Some(expected) => {
-        crate::common::verify_sha1_async(index_path.clone(), expected.to_string()).await
-      }
-      None => true,
-    };
+    && crate::common::verify_sha1_async(index_path.clone(), expected_index_sha1.clone()).await;
 
   let text = if cached {
     fs::read_to_string(&index_path).map_err(|e| e.to_string())?
@@ -443,6 +572,14 @@ pub(super) async fn install_assets(
       response.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
     }))
     .await?;
+
+    if !sha1_matches(text.as_bytes(), &expected_index_sha1) {
+      return Err(format!(
+        "{}: {}",
+        crate::tr!("Индекс ассетов повреждён", "Asset index is corrupt"),
+        index.id
+      ));
+    }
 
     let parent = index_path
       .parent()
@@ -550,6 +687,13 @@ pub(super) fn build_classpath(
   let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
   let mut push = |relative: String, entries: &mut Vec<PathBuf>| {
+    if !crate::common::safe_content_path(&relative) {
+      return Err(format!(
+        "{}: {relative}",
+        crate::tr!("Некорректный путь библиотеки", "Invalid library path")
+      ));
+    }
+
     if !seen.insert(relative.clone()) {
       return Ok(());
     }
@@ -569,17 +713,27 @@ pub(super) fn build_classpath(
 
   for library in manifest.libraries.iter().filter(|library| library_allowed(library)) {
     if let Some(artifact) = &library.downloads.artifact {
-      if let Some(relative) = artifact_path(library, artifact) {
-        push(relative, &mut entries)?;
-      }
+      let relative = artifact_path(library, artifact).ok_or_else(|| {
+        format!(
+          "{}: {}",
+          crate::tr!("Некорректный путь библиотеки", "Invalid library path"),
+          library.name
+        )
+      })?;
+      push(relative, &mut entries)?;
     }
   }
 
   if let Some(profile) = loader {
     for library in &profile.libraries {
-      if let Some(relative) = maven_path(&library.name) {
-        push(relative, &mut entries)?;
-      }
+      let relative = maven_path(&library.name).ok_or_else(|| {
+        format!(
+          "{}: {}",
+          crate::tr!("Некорректное имя библиотеки", "Invalid library name"),
+          library.name
+        )
+      })?;
+      push(relative, &mut entries)?;
     }
   }
 
@@ -611,4 +765,38 @@ fn valid_asset_id(value: &str) -> bool {
 pub(super) fn install_lock() -> &'static tokio::sync::Mutex<()> {
   static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
   LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{maven_path, require_sha1, valid_main_class};
+
+  #[test]
+  fn loader_library_paths_stay_inside_the_library_cache() {
+    assert_eq!(
+      maven_path("org.ow2.asm:asm:9.8").as_deref(),
+      Some("org/ow2/asm/asm/9.8/asm-9.8.jar")
+    );
+    assert_eq!(
+      maven_path("org.example:lib:1.0:classifier").as_deref(),
+      Some("org/example/lib/1.0/lib-1.0-classifier.jar")
+    );
+    assert!(maven_path("/tmp/evil:lib:1.0").is_none());
+    assert!(maven_path("org.example:../../evil:1.0").is_none());
+    assert!(maven_path("org.example:lib:../1.0").is_none());
+    assert!(maven_path("org.example:lib:1.0:classifier:extra").is_none());
+  }
+
+  #[test]
+  fn loader_main_class_and_sha1_are_validated() {
+    assert!(valid_main_class("net.fabricmc.loader.impl.launch.knot.KnotClient"));
+    assert!(!valid_main_class("-XX:+UseSerialGC"));
+
+    assert!(require_sha1(None, "lib").is_err());
+    assert!(require_sha1(Some("not-a-sha1"), "lib").is_err());
+    assert_eq!(
+      require_sha1(Some(&"A".repeat(40)), "lib").unwrap(),
+      "a".repeat(40)
+    );
+  }
 }

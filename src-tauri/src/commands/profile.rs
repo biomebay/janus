@@ -556,6 +556,146 @@ fn load_profile_at(game_dir: &Path, state_dir: &Path, server: &str) -> ServerPro
   }
 }
 
+fn preset_options(name: &str) -> Option<ProfileOptions> {
+  let options = match name.trim().to_ascii_lowercase().as_str() {
+    "performance" => ProfileOptions {
+      render_distance: 8,
+      simulation_distance: 5,
+      max_fps: 120,
+      graphics_mode: "fast".to_string(),
+      particles: "minimal".to_string(),
+      render_clouds: false,
+      enable_vsync: false,
+      gui_scale: 0,
+      fps_diagnostics: false,
+    },
+    "balanced" => ProfileOptions::default(),
+    "quality" => ProfileOptions {
+      render_distance: 16,
+      simulation_distance: 16,
+      max_fps: 240,
+      graphics_mode: "fabulous".to_string(),
+      particles: "all".to_string(),
+      render_clouds: true,
+      enable_vsync: true,
+      gui_scale: 0,
+      fps_diagnostics: false,
+    },
+    _ => return None,
+  };
+
+  Some(options)
+}
+
+fn same_profile_options(left: &ProfileOptions, right: &ProfileOptions) -> bool {
+  left.render_distance == right.render_distance
+    && left.simulation_distance == right.simulation_distance
+    && left.max_fps == right.max_fps
+    && left.graphics_mode == right.graphics_mode
+    && left.particles == right.particles
+    && left.render_clouds == right.render_clouds
+    && left.enable_vsync == right.enable_vsync
+    && left.gui_scale == right.gui_scale
+}
+
+fn preset_name(options: &ProfileOptions) -> &'static str {
+  for name in ["performance", "balanced", "quality"] {
+    if let Some(preset) = preset_options(name) {
+      if same_profile_options(options, &preset) {
+        return name;
+      }
+    }
+  }
+
+  "custom"
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfileSummary {
+  preset: String,
+  fps_diagnostics: bool,
+  shader_enabled: bool,
+  active_shader: Option<String>,
+}
+
+pub(crate) fn panel_profile(server: &str) -> Option<ProfileSummary> {
+  if !super::valid_server_id(server) {
+    return None;
+  }
+
+  let game_dir = game_dir_for(server);
+  let state_dir = state_dir_for(server);
+  let profile = load_profile_at(&game_dir, &state_dir, server);
+  let packs = load_packs_state(server);
+
+  Some(ProfileSummary {
+    preset: preset_name(&profile.options).to_string(),
+    fps_diagnostics: profile.options.fps_diagnostics,
+    shader_enabled: packs.shader_enabled && packs.active_shader.is_some(),
+    active_shader: packs.active_shader,
+  })
+}
+
+fn pending_profile_path(state_dir: &Path) -> PathBuf {
+  state_dir.join("pending-profile.json")
+}
+
+#[derive(Serialize, Deserialize)]
+struct PendingProfile {
+  preset: String,
+}
+
+fn write_pending_profile(state_dir: &Path, preset: &str) -> Result<(), String> {
+  fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+  let raw = serde_json::to_vec_pretty(&PendingProfile { preset: preset.to_string() }).map_err(|e| e.to_string())?;
+  fs::write(pending_profile_path(state_dir), raw).map_err(|e| e.to_string())
+}
+
+fn clear_pending_profile(state_dir: &Path) {
+  let _ = fs::remove_file(pending_profile_path(state_dir));
+}
+
+pub(super) fn apply_pending_profile(game_dir: &Path, state_dir: &Path) -> Result<(), String> {
+  let Ok(raw) = fs::read_to_string(pending_profile_path(state_dir)) else {
+    return Ok(());
+  };
+  let Ok(pending) = serde_json::from_str::<PendingProfile>(&raw) else {
+    clear_pending_profile(state_dir);
+    return Ok(());
+  };
+  let Some(mut options) = preset_options(&pending.preset) else {
+    clear_pending_profile(state_dir);
+    return Ok(());
+  };
+
+  options.fps_diagnostics = read_fps_diagnostics(state_dir);
+  write_options(&options_path(game_dir), &options)?;
+  clear_pending_profile(state_dir);
+  Ok(())
+}
+
+/// Applies a named preset for a server even while its game is running. The
+/// pending record makes the next launch rewrite options after the game exits
+/// and can overwrite options.txt with its old in-memory copy.
+pub(crate) fn apply_preset_for_signer(server: &str, preset: &str) -> Result<ProfileSummary, String> {
+  let server = server.trim().to_ascii_lowercase();
+  if !super::valid_server_id(&server) {
+    return Err(crate::tr!("Некорректный сервер", "Invalid server").to_string());
+  }
+  let Some(mut options) = preset_options(preset) else {
+    return Err(crate::tr!("Неизвестный профиль", "Unknown profile").to_string());
+  };
+
+  let game_dir = game_dir_for(&server);
+  let state_dir = state_dir_for(&server);
+  options.fps_diagnostics = read_fps_diagnostics(&state_dir);
+  write_options(&options_path(&game_dir), &options)?;
+  write_pending_profile(&state_dir, preset)?;
+
+  panel_profile(&server).ok_or_else(|| crate::tr!("Не удалось прочитать профиль", "Could not read profile").to_string())
+}
+
 fn game_running_error() -> String {
   crate::tr!("Закройте игру перед изменением профиля", "Close the game before changing the server profile").to_string()
 }
@@ -766,6 +906,7 @@ pub fn profile_save(server: Option<String>, options: ProfileOptions) -> Result<S
   let state_dir = state_dir_for(&server);
   write_options(&options_path(&game_dir), &options)?;
   write_fps_diagnostics(&state_dir, options.fps_diagnostics)?;
+  clear_pending_profile(&state_dir);
   Ok(load_profile_at(&game_dir, &state_dir, &server))
 }
 
@@ -780,6 +921,7 @@ pub fn profile_reset(server: Option<String>) -> Result<ServerProfile, String> {
   let state_dir = state_dir_for(&server);
   write_options(&options_path(&game_dir), &options)?;
   write_fps_diagnostics(&state_dir, options.fps_diagnostics)?;
+  clear_pending_profile(&state_dir);
   Ok(load_profile_at(&game_dir, &state_dir, &server))
 }
 

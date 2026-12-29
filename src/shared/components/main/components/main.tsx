@@ -1,7 +1,7 @@
 import { Icon } from "../../../ui/icon";
 import {
-  cancelPlay, $dwnld, $content, contentStateFor, $game, isCancelled, $playTarget, $prefetch,
-  $serverStatus, startPlay, StatusPayload
+  cancelPlay, cancelPrefetch, $dwnld, $content, contentStateFor, $game, isCancelled, $playTarget,
+  $prefetch, $serverStatus, startPlay, StatusPayload
 } from "../models/main.model";
 import { $pack, $packState, $packUpdating } from "../../pack/models/pack.model";
 import { formatBytes, formatEta } from "../../../lib/format";
@@ -199,21 +199,34 @@ const PlayButton = () => {
 
   return (
     <div class="flex flex-col gap-1">
-      <Button
-        data-main-action
-        onClick={handleClick}
-        variant="success"
-        disabled={isDownloading() || preparing() || noServer()}
-        title={preparing() ? message() : undefined}
-        class="h-11 w-56 gap-2 font-semibold"
-      >
-        <Show when={isDownloading() || preparing()}>
-          <Icon name="sprite:loader-2" class="w-5 h-5 animate-spin duration-200" />
+      <div class="flex items-center gap-2">
+        <Button
+          data-main-action
+          onClick={handleClick}
+          variant="success"
+          disabled={isDownloading() || preparing() || noServer()}
+          title={preparing() ? message() : undefined}
+          class="h-11 w-56 gap-2 font-semibold"
+        >
+          <Show when={isDownloading() || preparing()}>
+            <Icon name="sprite:loader-2" class="w-5 h-5 animate-spin duration-200" />
+          </Show>
+          <p class="text-base text-neutral-50 font-semibold">
+            {label()}
+          </p>
+        </Button>
+        <Show when={preparing() && !isDownloading()}>
+          <Button
+            variant="destructive"
+            class="size-11 p-0"
+            title={m.main_cancel()}
+            aria-label={m.main_cancel()}
+            onClick={() => cancelPrefetch(ctx)}
+          >
+            <Icon name="sprite:player-pause" class="w-6 h-6" />
+          </Button>
         </Show>
-        <p class="text-base text-neutral-50 font-semibold">
-          {label()}
-        </p>
-      </Button>
+      </div>
       <Show when={preparing() && message()}>
         <p class="max-w-56 truncate text-center text-xs text-neutral-400 animate-pulse">
           {message()}
@@ -438,7 +451,13 @@ const ServersListItem: Component<StatusPayload & { shortName: string }> = (props
 
   const isSelected = () => selected() === props.shortName;
   const handleSelect = () => {
-    if (props.available && !locked()) $serverStatus.selected.select(ctx, props.shortName)
+    if (!props.available || locked()) return
+    $serverStatus.selected.select(ctx, props.shortName)
+
+    const state = states()[props.shortName]
+    if (!state?.running && !state?.ready && !state?.error) {
+      $prefetch.start(ctx, props.shortName)
+    }
   }
 
   const downloadable = () =>

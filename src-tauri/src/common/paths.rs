@@ -130,8 +130,8 @@ pub fn resolve_java() -> String {
     .filter(|path| path.is_file())
     .collect();
 
-  // 1.20.4 needs 17+ and Fabric prefers 21. A stale JAVA_HOME on Java 8 would
-  // otherwise win and the game would die with UnsupportedClassVersionError.
+  // Prefer a current Java for diagnostics/settings; runtime launches use the
+  // exact major requested by the server through java_for_major.
   candidates
     .iter()
     .find(|path| java_major(path).is_some_and(|major| major >= 17))
@@ -140,7 +140,9 @@ pub fn resolve_java() -> String {
     .unwrap_or_else(|| "java".to_string())
 }
 
-/// Exact Java major first, then the oldest newer one.
+/// Exact Java major only; the JRE manager downloads the requested major when
+/// no installed runtime matches. A newer Java is not a substitute: a server
+/// declaring Java 17 must not silently run on Java 21.
 pub fn java_for_major(required: u32) -> Option<(PathBuf, u32)> {
   let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -154,36 +156,38 @@ pub fn java_for_major(required: u32) -> Option<(PathBuf, u32)> {
   candidates.extend(java_candidates().into_iter().filter(|path| path.is_file()));
   candidates.push(PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }));
 
-  let mut best: Option<(PathBuf, u32)> = None;
+  let detected = candidates
+    .into_iter()
+    .filter_map(|path| java_major(&path).map(|major| (path, major)));
 
-  for path in candidates {
-    let Some(major) = java_major(&path) else { continue };
-    if major < required {
-      continue;
-    }
+  exact_java_major(detected, required)
+}
 
-    match &best {
-      None => best = Some((path, major)),
-      Some((_, current)) if major < *current => best = Some((path, major)),
-      Some((_, current)) if major == *current => {}
-      _ => {}
-    }
+fn exact_java_major(
+  candidates: impl IntoIterator<Item = (PathBuf, u32)>,
+  required: u32,
+) -> Option<(PathBuf, u32)> {
+  candidates.into_iter().find(|(_, major)| *major == required)
+}
+
+/// Java reads these variables before accepting command-line options and they
+/// can inject agents/modules into the game process. Never pass them through.
+pub fn clear_java_env(command: &mut std::process::Command) {
+  for key in [
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JAVA_OPTIONS",
+    "CLASSPATH",
+  ] {
+    command.env_remove(key);
   }
-
-  if let Some((_, major)) = &best {
-    if *major != required {
-      crate::diag::warn(format!(
-        "java {required}: using Java {major}; no exact match installed"
-      ));
-    }
-  }
-
-  best
 }
 
 pub fn java_major(path: &Path) -> Option<u32> {
   let mut command = std::process::Command::new(path);
   no_console(&mut command);
+  clear_java_env(&mut command);
 
   let output = command.arg("-version").output().ok()?;
   let text = String::from_utf8_lossy(&output.stderr);
@@ -273,6 +277,26 @@ pub fn rotate_log(path: &std::path::Path, max_bytes: u64) {
   let backup = path.with_extension("log.1");
   let _ = std::fs::remove_file(&backup);
   let _ = std::fs::rename(path, backup);
+}
+
+#[cfg(test)]
+mod tests {
+  use super::exact_java_major;
+  use std::path::PathBuf;
+
+  #[test]
+  fn java_major_selection_requires_an_exact_match() {
+    let candidates = vec![
+      (PathBuf::from("java21"), 21),
+      (PathBuf::from("java17"), 17),
+    ];
+
+    assert_eq!(
+      exact_java_major(candidates.clone(), 17),
+      Some((PathBuf::from("java17"), 17))
+    );
+    assert!(exact_java_major(candidates, 25).is_none());
+  }
 }
 
 pub fn set_game_dir(raw: Option<&str>) -> Result<PathBuf, String> {

@@ -144,20 +144,86 @@ pub fn native_artifact(library: &Library) -> Option<&Artifact> {
     .or_else(|| library.downloads.classifiers.get(key.as_str()))
 }
 
+fn valid_coordinate_part(value: &str) -> bool {
+  !value.is_empty()
+    && value.len() <= 128
+    && !value.contains("..")
+    && value
+      .chars()
+      .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '+'))
+}
+
+fn safe_artifact_path(path: String) -> Option<String> {
+  crate::common::safe_content_path(&path).then_some(path)
+}
+
 pub fn artifact_path(library: &Library, artifact: &Artifact) -> Option<String> {
-  artifact.path.clone().or_else(|| {
-    // Fall back to `<group>/<artifact>/<version>/<artifact>-<version>[-classifier].jar`
-    let mut parts = library.name.split(':');
-    let group = parts.next()?;
-    let artifact_name = parts.next()?;
-    let version = parts.next()?;
-    let classifier = parts.next();
+  if let Some(path) = &artifact.path {
+    return safe_artifact_path(path.clone());
+  }
 
-    let file = match classifier {
-      Some(c) => format!("{artifact_name}-{version}-{c}.jar"),
-      None => format!("{artifact_name}-{version}.jar"),
-    };
+  // Fall back to `<group>/<artifact>/<version>/<artifact>-<version>[-classifier].jar`.
+  let mut parts = library.name.split(':');
+  let group = parts.next()?;
+  let artifact_name = parts.next()?;
+  let version = parts.next()?;
+  let classifier = parts.next();
 
-    Some(format!("{}/{}/{}/{}", group.replace('.', "/"), artifact_name, version, file))
-  })
+  if parts.next().is_some()
+    || !group.split('.').all(valid_coordinate_part)
+    || !valid_coordinate_part(artifact_name)
+    || !valid_coordinate_part(version)
+    || classifier.is_some_and(|value| !valid_coordinate_part(value))
+  {
+    return None;
+  }
+
+  let file = match classifier {
+    Some(classifier) => format!("{artifact_name}-{version}-{classifier}.jar"),
+    None => format!("{artifact_name}-{version}.jar"),
+  };
+  let relative = format!("{}/{}/{}/{}", group.replace('.', "/"), artifact_name, version, file);
+
+  safe_artifact_path(relative)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{artifact_path, Artifact, Library, LibraryDownloads};
+  use std::collections::HashMap;
+
+  fn make_library(name: &str) -> Library {
+    Library {
+      name: name.to_string(),
+      downloads: LibraryDownloads::default(),
+      rules: Vec::new(),
+      natives: HashMap::new(),
+    }
+  }
+
+  fn artifact(path: Option<&str>) -> Artifact {
+    Artifact {
+      path: path.map(str::to_string),
+      url: "https://example.invalid/library.jar".to_string(),
+      sha1: None,
+    }
+  }
+
+  #[test]
+  fn artifact_paths_cannot_escape_the_library_cache() {
+    let library = make_library("org.example:lib:1.0");
+    assert_eq!(
+      artifact_path(&library, &artifact(Some("org/example/lib/1.0/lib-1.0.jar"))).as_deref(),
+      Some("org/example/lib/1.0/lib-1.0.jar")
+    );
+    assert_eq!(
+      artifact_path(&library, &artifact(None)).as_deref(),
+      Some("org/example/lib/1.0/lib-1.0.jar")
+    );
+    assert!(artifact_path(&library, &artifact(Some("../outside.jar"))).is_none());
+    assert!(artifact_path(&library, &artifact(Some("/outside.jar"))).is_none());
+
+    let traversal = make_library("../outside:lib:1.0");
+    assert!(artifact_path(&traversal, &artifact(None)).is_none());
+  }
 }

@@ -43,6 +43,7 @@ pub use profile::{
   profile_open_folder, profile_reset, profile_restore_saves, profile_save,
 };
 pub(crate) use launch::{running_pid, valid_server_id};
+pub(crate) use profile::{apply_preset_for_signer, panel_profile};
 
 #[tauri::command]
 pub fn api_base() -> &'static str {

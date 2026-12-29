@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use tauri::AppHandle;
 
 const ADOPTIUM_API: &str = "https://api.adoptium.net/v3/assets/latest";
@@ -270,20 +270,34 @@ fn extract_zip(archive: &Path, target: &Path) -> Result<(), String> {
       continue;
     }
 
-    // `enclosed_name` rejects absolute paths and `..`.
+    // `enclosed_name` rejects absolute paths and `..` above the archive root,
+    // but embedded `..` (for example `jdk-21/../bin`) can reappear after the
+    // top directory is stripped. Keep only normal components below it.
     let Some(enclosed) = entry.enclosed_name() else {
       continue;
     };
 
     let mut components = enclosed.components();
     components.next();
-    let relative = components.as_path();
+    let mut relative = PathBuf::new();
+    let mut safe = true;
 
-    if relative.as_os_str().is_empty() {
+    for component in components {
+      match component {
+        Component::Normal(part) => relative.push(part),
+        Component::CurDir => {}
+        Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
+          safe = false;
+          break;
+        }
+      }
+    }
+
+    if !safe || relative.as_os_str().is_empty() {
       continue;
     }
 
-    let destination = target.join(relative);
+    let destination = target.join(&relative);
 
     if let Some(parent) = destination.parent() {
       fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -315,6 +329,10 @@ mod tests {
     let root = managed_root(std::path::Path::new("/games"), 21);
 
     assert_eq!(root, std::path::Path::new("/games/shared/java/jre21"));
+    assert_eq!(
+      managed_root(std::path::Path::new("/games"), 25),
+      std::path::Path::new("/games/shared/java/jre25")
+    );
     assert!(managed_binary(&root).ends_with(if cfg!(windows) {
       std::path::Path::new("bin/java.exe")
     } else if cfg!(target_os = "macos") {
@@ -383,6 +401,31 @@ mod tests {
     extract_zip(&archive, &out).unwrap();
 
     assert!(out.join("bin/java.exe").is_file());
+    let _ = std::fs::remove_dir_all(&base);
+  }
+
+  #[test]
+  fn zip_entries_cannot_step_out_after_stripping_the_root() {
+    let base = std::env::temp_dir().join(format!("janus-jre-slip-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let archive = base.join("evil.zip");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    writer
+      .start_file(
+        "jdk-21/../injected/bin/java.exe",
+        zip::write::SimpleFileOptions::default(),
+      )
+      .unwrap();
+    writer.write_all(b"evil").unwrap();
+    writer.finish().unwrap();
+
+    let out = base.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    extract_zip(&archive, &out).unwrap();
+
+    assert!(!base.join("injected").exists());
     let _ = std::fs::remove_dir_all(&base);
   }
 

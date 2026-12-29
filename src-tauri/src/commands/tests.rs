@@ -1,7 +1,9 @@
 use super::catalog::{
   catalog_default, content_bundle_version, content_file_allowed, content_mods, enforce_client_mod,
-  BundleInfo, Catalog, CatalogServer, ContentFile, ContentManifest, PlayTarget,
+  record_server_install, resolve_catalog_target, BundleInfo, Catalog, CatalogServer, ContentFile,
+  ContentManifest, ContentState, PlayTarget, ServerInstall,
 };
+use super::disk::bundle_states;
 use super::install::build_classpath;
 use super::launch::{api_host_from, masked_args, ticket_host, valid_ticket};
 use crate::auth::dash_uuid;
@@ -64,7 +66,6 @@ fn catalog(default_server: Option<&str>, servers: &[&str]) -> Catalog {
           (*server).to_string(),
           CatalogServer {
             runtime: None,
-            content: None,
             client_mod: None,
             available: true,
             excluded: false,
@@ -81,6 +82,25 @@ fn catalog_default_falls_back_when_the_flag_is_missing_or_stale() {
   assert_eq!(catalog_default(&catalog(Some("gone"), &["lobby", "bisquite"])).as_deref(), Some("lobby"));
   assert_eq!(catalog_default(&catalog(None, &["lobby", "bisquite"])).as_deref(), Some("lobby"));
   assert_eq!(catalog_default(&catalog(None, &[])), None);
+}
+
+#[test]
+fn invalid_catalog_server_ids_are_ignored() {
+  let bad = catalog(Some("../escape"), &["../escape", "lobby"]);
+  assert_eq!(catalog_default(&bad).as_deref(), Some("lobby"));
+
+  let only_bad = catalog(Some("../escape"), &["../escape"]);
+  assert_eq!(catalog_default(&only_bad), None);
+
+  let mut with_runtime = catalog(Some("../escape"), &["../escape"]);
+  with_runtime.servers.get_mut("../escape").unwrap().runtime = Some(RuntimeDescriptor {
+    minecraft: "1.20.1".to_string(),
+    loader: "fabric".to_string(),
+    loader_version: Some("0.16.14".to_string()),
+    java_major: 17,
+  });
+  assert!(resolve_catalog_target(&with_runtime, None).is_err());
+  assert!(resolve_catalog_target(&with_runtime, Some("../escape")).is_err());
 }
 
 fn content_file(path: &str, bundle: Option<&str>, minecraft: &[&str]) -> ContentFile {
@@ -138,6 +158,26 @@ fn only_versioned_mods_are_added_explicitly() {
 }
 
 #[test]
+fn content_mods_rejects_traversal_paths() {
+  let manifest = ContentManifest {
+    files: vec![
+      content_file("content/mods/../../outside.jar", Some("base"), &["1.20.1"]),
+      content_file("mods/bisquite/../../outside.jar", Some("base"), &["1.20.1"]),
+      content_file("content/mods/../safe.jar", Some("base"), &["1.20.1"]),
+      content_file("content/mods/1.20.1/ok.jar", Some("base"), &["1.20.1"]),
+    ],
+    bundles: Default::default(),
+    min_client_version: None,
+  };
+
+  let paths: Vec<&str> = content_mods(&manifest, "bisquite", "1.20.1")
+    .iter()
+    .map(|file| file.path.as_str())
+    .collect();
+  assert_eq!(paths, vec!["content/mods/1.20.1/ok.jar"]);
+}
+
+#[test]
 fn client_mod_gate_requires_a_build_for_the_runtime_version() {
   let game_dir = std::env::temp_dir().join(format!("janus-client-mod-{}", std::process::id()));
   let _ = std::fs::remove_dir_all(&game_dir);
@@ -153,7 +193,6 @@ fn client_mod_gate_requires_a_build_for_the_runtime_version() {
       loader_version: Some("0.16.14".to_string()),
       java_major: 21,
     },
-    pack: None,
     client_mod: "required".to_string(),
   };
 
@@ -193,6 +232,46 @@ fn client_mod_gate_requires_a_build_for_the_runtime_version() {
 }
 
 #[test]
+fn separate_server_runtimes_and_future_catalog_entries_are_data_driven() {
+  let mut catalog = catalog(Some("modern"), &["legacy", "modern", "future", "blocked"]);
+
+  let runtime = |minecraft: &str, loader: &str, loader_version: Option<&str>, java_major: u32| RuntimeDescriptor {
+    minecraft: minecraft.to_string(),
+    loader: loader.to_string(),
+    loader_version: loader_version.map(str::to_string),
+    java_major,
+  };
+
+  catalog.servers.get_mut("legacy").unwrap().runtime = Some(runtime("1.19.2", "fabric", Some("0.15.2"), 17));
+  catalog.servers.get_mut("modern").unwrap().runtime = Some(runtime("1.20.4", "fabric", Some("0.16.14"), 21));
+  catalog.servers.get_mut("future").unwrap().runtime = Some(runtime("26.3", "vanilla", None, 25));
+  catalog.servers.get_mut("blocked").unwrap().runtime = Some(runtime("26.3", "forge", Some("1.0"), 25));
+
+  let legacy = resolve_catalog_target(&catalog, Some("legacy")).unwrap();
+  let modern = resolve_catalog_target(&catalog, Some("modern")).unwrap();
+  let future = resolve_catalog_target(&catalog, Some("future")).unwrap();
+
+  assert_eq!(legacy.runtime.key(), "1.19.2-fabric-0.15.2-java17");
+  assert_eq!(modern.runtime.key(), "1.20.4-fabric-0.16.14-java21");
+  assert_eq!(future.runtime.key(), "26.3-vanilla-java25");
+  assert_eq!(future.runtime.java_major, 25);
+  assert!(future.runtime.is_vanilla());
+
+  let game_dir = std::path::Path::new("/games");
+  let legacy_paths = RuntimePaths::new(game_dir, &legacy.runtime);
+  let modern_paths = RuntimePaths::new(game_dir, &modern.runtime);
+  assert_ne!(legacy_paths.root, modern_paths.root);
+  assert_ne!(legacy_paths.client, modern_paths.client);
+
+  let error = match resolve_catalog_target(&catalog, Some("blocked")) {
+    Ok(_) => panic!("forge runtime should be rejected"),
+    Err(error) => error,
+  };
+  assert!(error.contains("forge"), "{error}");
+  assert!(error.contains("not supported") || error.contains("не поддерживается"), "{error}");
+}
+
+#[test]
 fn bundle_version_prefers_the_server_and_version() {
   let mut manifest = ContentManifest { files: Vec::new(), bundles: Default::default(), min_client_version: None };
   manifest.bundles.insert("base:1.20.1".to_string(), BundleInfo { version: "base-v".to_string(), files: Vec::new(), min_client_version: None });
@@ -206,6 +285,46 @@ fn bundle_version_prefers_the_server_and_version() {
     content_bundle_version(&manifest, Some("lobby"), "1.20.1").as_deref(),
     Some("base-v")
   );
+}
+
+#[test]
+fn server_install_records_the_installed_pack_version() {
+  let game_dir = std::env::temp_dir().join(format!("janus-server-install-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&game_dir);
+  std::fs::create_dir_all(crate::common::server_state_dir(&game_dir, "lobby")).unwrap();
+  std::fs::write(
+    crate::common::server_state_dir(&game_dir, "lobby").join("pack.meta.lobby.json"),
+    r#"{"url":"https://example.invalid/pack.zip","sha256":"abc","version":"pack-2026.12.27"}"#,
+  )
+  .unwrap();
+
+  let target = PlayTarget {
+    server: "lobby".to_string(),
+    runtime: RuntimeDescriptor {
+      minecraft: "1.20.1".to_string(),
+      loader: "fabric".to_string(),
+      loader_version: Some("0.16.14".to_string()),
+      java_major: 17,
+    },
+    client_mod: "required".to_string(),
+  };
+  let mut manifest = ContentManifest { files: Vec::new(), bundles: Default::default(), min_client_version: None };
+  manifest.bundles.insert(
+    "server:lobby:1.20.1".to_string(),
+    BundleInfo { version: "bundle-2026.12.27".to_string(), files: Vec::new(), min_client_version: None },
+  );
+
+  record_server_install(&game_dir, &target, &manifest);
+
+  let raw = std::fs::read_to_string(crate::common::server_state_dir(&game_dir, "lobby").join("server.json")).unwrap();
+  let state: ServerInstall = serde_json::from_str(&raw).unwrap();
+  assert_eq!(state.runtime.as_deref(), Some("1.20.1-fabric-0.16.14-java17"));
+  assert_eq!(state.bundle.as_deref(), Some("bundle-2026.12.27"));
+  assert_eq!(state.pack.as_deref(), Some("pack-2026.12.27"));
+  assert_eq!(state.java_major, Some(17));
+  assert!(state.last_used.is_some());
+
+  let _ = std::fs::remove_dir_all(&game_dir);
 }
 
 #[test]
@@ -237,6 +356,31 @@ fn classpath_contains_only_the_runtime_libraries() {
 }
 
 #[test]
+fn classpath_rejects_unsafe_library_paths() {
+  let game_dir = std::env::temp_dir().join(format!("janus-cp-unsafe-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&game_dir);
+  let paths = runtime_paths(&game_dir);
+  paths.ensure().unwrap();
+  std::fs::write(&paths.client, b"client").unwrap();
+
+  let manifest = manifest_with(vec![library("net.example:bad:1.0", "../outside.jar")]);
+  assert!(build_classpath(&game_dir, &paths, &manifest, None).is_err());
+
+  let loader = crate::runtime::LoaderProfile {
+    main_class: "net.minecraft.client.main.Main".to_string(),
+    libraries: vec![crate::runtime::LoaderLibrary {
+      name: "../outside:lib:1.0".to_string(),
+      url: None,
+      sha1: None,
+    }],
+  };
+  let manifest = manifest_with(Vec::new());
+  assert!(build_classpath(&game_dir, &paths, &manifest, Some(&loader)).is_err());
+
+  let _ = std::fs::remove_dir_all(&game_dir);
+}
+
+#[test]
 fn classpath_fails_when_a_library_was_not_installed() {
   let game_dir = std::env::temp_dir().join(format!("janus-cp-missing-{}", std::process::id()));
   let paths = runtime_paths(&game_dir);
@@ -253,11 +397,29 @@ fn classpath_fails_when_a_library_was_not_installed() {
 #[test]
 fn launch_args_hide_the_access_token() {
   let mut command = std::process::Command::new("java");
-  command.args(["-Xmx2g", "--accessToken", "deadbeef", "--uuid", "abc", "--clientToken=cafe"]);
+  command.args([
+    "-Xmx2g",
+    "--username",
+    "Alice",
+    "--accessToken",
+    "deadbeef",
+    "--uuid",
+    "abc",
+    "--clientToken=cafe",
+  ]);
 
   assert_eq!(
     masked_args(&command),
-    vec!["-Xmx2g", "--accessToken", "***", "--uuid", "abc", "--clientToken=***"],
+    vec![
+      "-Xmx2g",
+      "--username",
+      "***",
+      "--accessToken",
+      "***",
+      "--uuid",
+      "abc",
+      "--clientToken=***"
+    ],
   );
 }
 
@@ -265,11 +427,11 @@ fn launch_args_hide_the_access_token() {
 fn host_carries_the_ticket() {
   assert_eq!(
     ticket_host(Some("bisquite"), TICKET),
-    format!("bisquite.{TICKET}.play.fasberry.fun")
+    format!("bisquite.{TICKET}.play.biomebay.gg")
   );
   assert_eq!(
     ticket_host(None, TICKET),
-    format!("{TICKET}.play.fasberry.fun")
+    format!("{TICKET}.play.biomebay.gg")
   );
 }
 
@@ -277,10 +439,10 @@ fn host_carries_the_ticket() {
 fn api_host_is_parsed_from_the_base_url() {
   let host = |value: &str| api_host_from(value);
 
-  assert_eq!(host("https://api.fasberry.fun").as_deref(), Some("api.fasberry.fun"));
+  assert_eq!(host("https://api.biomebay.gg").as_deref(), Some("api.biomebay.gg"));
   assert_eq!(
-    host("https://api.fasberry.fun/yggdrasil").as_deref(),
-    Some("api.fasberry.fun")
+    host("https://api.biomebay.gg/yggdrasil").as_deref(),
+    Some("api.biomebay.gg")
   );
   assert_eq!(host("http://127.0.0.1:3000/").as_deref(), Some("127.0.0.1"));
   assert_eq!(host("https://"), None);
@@ -322,7 +484,6 @@ fn client_mod_min_version_blocks_an_outdated_jar() {
       loader_version: Some("0.16.14".to_string()),
       java_major: 17,
     },
-    pack: None,
     client_mod: "required".to_string(),
   };
 
@@ -355,6 +516,59 @@ fn client_mod_min_version_blocks_an_outdated_jar() {
     },
   );
   assert!(enforce_client_mod(&game_dir, &target, &manifest).is_err());
+
+  let _ = std::fs::remove_dir_all(&game_dir);
+}
+
+#[test]
+fn content_overview_marks_outdated_client_jar_even_when_state_matches() {
+  let game_dir = std::env::temp_dir().join(format!("janus-content-overview-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&game_dir);
+  let server_game = crate::common::server_game_dir(&game_dir, "lobby");
+  let mods = server_game.join("mods");
+  let state_dir = crate::common::server_state_dir(&game_dir, "lobby");
+  std::fs::create_dir_all(&mods).unwrap();
+  std::fs::create_dir_all(&state_dir).unwrap();
+  std::fs::write(
+    state_dir.join("server.json"),
+    r#"{"runtime":"1.20.1-fabric-0.16.14-java17","minecraft":"1.20.1"}"#,
+  )
+  .unwrap();
+  std::fs::write(mods.join("biomebay-client-1.6.10.jar"), b"old").unwrap();
+
+  let mut manifest = ContentManifest {
+    files: vec![ContentFile {
+      path: "mods/biomebay-client-1.7.1.jar".to_string(),
+      hash: String::new(),
+      url: String::new(),
+      bundle: Some("base".to_string()),
+      minecraft: vec!["1.20.1".to_string(), "1.20.4".to_string()],
+    }],
+    bundles: Default::default(),
+    min_client_version: Some("1.7.1".to_string()),
+  };
+  manifest.bundles.insert(
+    "base:1.20.1".to_string(),
+    BundleInfo {
+      version: "current".to_string(),
+      files: vec!["mods/biomebay-client-1.7.1.jar".to_string()],
+      min_client_version: None,
+    },
+  );
+  let mut state = ContentState::default();
+  state.bundles.insert("base:1.20.1".to_string(), "current".to_string());
+
+  let outdated = bundle_states(&manifest, &state, "lobby", &game_dir);
+  assert_eq!(outdated.get("base:1.20.1").map(String::as_str), Some("outdated"));
+
+  std::fs::remove_file(mods.join("biomebay-client-1.6.10.jar")).unwrap();
+  std::fs::write(mods.join("biomebay-client-1.7.1.jar"), b"new").unwrap();
+  let ready = bundle_states(&manifest, &state, "lobby", &game_dir);
+  assert_eq!(ready.get("base:1.20.1").map(String::as_str), Some("ready"));
+
+  std::fs::remove_file(mods.join("biomebay-client-1.7.1.jar")).unwrap();
+  let missing = bundle_states(&manifest, &state, "lobby", &game_dir);
+  assert_eq!(missing.get("base:1.20.1").map(String::as_str), Some("missing"));
 
   let _ = std::fs::remove_dir_all(&game_dir);
 }

@@ -1,7 +1,9 @@
 //! Disk usage and cleanup of unused runtimes, mods, packs and JREs.
 
 use super::catalog::{
-  fetch_catalog, fetch_content_manifest, read_content_state, ContentManifest, ContentState, ServerInstall,
+  client_mod_version, effective_min_client_version, fetch_catalog, fetch_content_manifest,
+  file_minecraft_allowed, is_client_mod_file, read_content_state, version_at_least, ContentFile,
+  ContentManifest, ContentState, ServerInstall,
 };
 use crate::common::{
   get_game_dir, layout_server, safe_content_path, server_game_dir, servers_dir, shared_assets_dir,
@@ -19,8 +21,70 @@ pub struct ContentOverview {
   servers: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
 
-fn bundle_states(manifest: &ContentManifest, state: &ContentState) -> std::collections::HashMap<String, String> {
-  manifest
+fn installed_minecraft(game_dir: &Path, server: &str) -> Option<String> {
+  let raw = fs::read_to_string(crate::common::server_state_dir(game_dir, server).join("server.json")).ok()?;
+  serde_json::from_str::<ServerInstall>(&raw).ok()?.minecraft
+}
+
+fn client_mod_status(
+  manifest: &ContentManifest,
+  server: &str,
+  minecraft: Option<&str>,
+  server_game: &Path,
+) -> Option<&'static str> {
+  let expected: Vec<&ContentFile> = manifest
+    .files
+    .iter()
+    .filter(|file| is_client_mod_file(file))
+    .filter(|file| minecraft.is_none_or(|version| file_minecraft_allowed(file, version)))
+    .collect();
+  if expected.is_empty() {
+    return None;
+  }
+
+  let mut actual: Vec<String> = fs::read_dir(server_game.join("mods"))
+    .into_iter()
+    .flatten()
+    .flatten()
+    .filter(|entry| entry.file_type().map(|kind| kind.is_file()).unwrap_or(false))
+    .filter_map(|entry| entry.file_name().into_string().ok())
+    .filter(|name| name.starts_with("biomebay-client-") && name.ends_with(".jar"))
+    .collect();
+  actual.sort();
+
+  if actual.is_empty() {
+    return Some("missing");
+  }
+
+  let mut expected_names: Vec<String> = expected
+    .iter()
+    .filter_map(|file| file.path.rsplit('/').next().map(str::to_string))
+    .collect();
+  expected_names.sort();
+  if actual != expected_names {
+    return Some("outdated");
+  }
+
+  if let Some(minecraft) = minecraft {
+    if let Some(required) = effective_min_client_version(manifest, Some(server), minecraft) {
+      if actual.iter().any(|name| {
+        client_mod_version(name).is_none_or(|version| !version_at_least(&version, &required))
+      }) {
+        return Some("outdated");
+      }
+    }
+  }
+
+  None
+}
+
+pub(super) fn bundle_states(
+  manifest: &ContentManifest,
+  state: &ContentState,
+  server: &str,
+  game_dir: &Path,
+) -> std::collections::HashMap<String, String> {
+  let mut states: std::collections::HashMap<String, String> = manifest
     .bundles
     .iter()
     .map(|(name, info)| {
@@ -32,7 +96,32 @@ fn bundle_states(manifest: &ContentManifest, state: &ContentState) -> std::colle
 
       (name.clone(), status.to_string())
     })
-    .collect()
+    .collect();
+
+  let minecraft = installed_minecraft(game_dir, server);
+  let server_game = server_game_dir(game_dir, server);
+  if let Some(actual) = client_mod_status(manifest, server, minecraft.as_deref(), &server_game) {
+    let client_paths: std::collections::HashSet<&str> = manifest
+      .files
+      .iter()
+      .filter(|file| is_client_mod_file(file))
+      .map(|file| file.path.as_str())
+      .collect();
+    for (name, info) in &manifest.bundles {
+      if !info.files.iter().any(|path| client_paths.contains(path.as_str())) {
+        continue;
+      }
+      let current = states.get(name).map(String::as_str).unwrap_or("missing");
+      let merged = match (current, actual) {
+        (_, "outdated") => "outdated",
+        ("outdated", _) => "outdated",
+        ("missing", _) | (_, "missing") => "missing",
+        _ => "ready",
+      };
+      states.insert(name.clone(), merged.to_string());
+    }
+  }
+  states
 }
 
 #[tauri::command]
@@ -64,14 +153,15 @@ pub async fn content_overview(
   let mut per_server = std::collections::HashMap::new();
   for id in server_ids {
     let state = read_content_state(&game_dir, &id);
-    per_server.insert(id, bundle_states(&manifest, &state));
+    per_server.insert(id.clone(), bundle_states(&manifest, &state, &id, &game_dir));
   }
 
-  let selected_state = read_content_state(&game_dir, layout_server(server.as_deref()));
+  let selected_id = layout_server(server.as_deref()).to_string();
+  let selected_state = read_content_state(&game_dir, &selected_id);
   let bundles = server
     .as_ref()
     .and_then(|id| per_server.get(id).cloned())
-    .unwrap_or_else(|| bundle_states(&manifest, &selected_state));
+    .unwrap_or_else(|| bundle_states(&manifest, &selected_state, &selected_id, &game_dir));
 
   Ok(ContentOverview { bundles, servers: per_server })
 }

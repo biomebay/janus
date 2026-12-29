@@ -11,7 +11,7 @@ pub(crate) fn content_manifest_url() -> String {
 
 const PACK_PREFIX: &str = "resourcepacks/";
 const BASE_PACK: &str = "generated.zip";
-// 1.20.x requires a JSON string array; the object form is 1.21+ only.
+// Minecraft stores the enabled resource-pack list as a JSON string array.
 fn resource_packs_line(entries: &[String]) -> String {
   format!(
     "resourcePacks:{}",
@@ -109,9 +109,8 @@ fn pack_name(server: Option<&str>) -> String {
   }
 }
 
-fn meta_path(server: Option<&str>, name: &str) -> PathBuf {
-  let root = get_game_dir();
-  let state_dir = crate::common::server_state_dir(&root, crate::common::layout_server(server));
+fn meta_path_in(root: &Path, server: Option<&str>, name: &str) -> PathBuf {
+  let state_dir = crate::common::server_state_dir(root, crate::common::layout_server(server));
   let stem = name.strip_suffix(".zip").unwrap_or(name);
 
   if stem == "generated" {
@@ -119,6 +118,16 @@ fn meta_path(server: Option<&str>, name: &str) -> PathBuf {
   } else {
     state_dir.join(format!("pack.meta.{stem}.json"))
   }
+}
+
+fn meta_path(server: Option<&str>, name: &str) -> PathBuf {
+  meta_path_in(&get_game_dir(), server, name)
+}
+
+/// Version string recorded for the managed pack installed for a server, if any.
+pub(crate) fn installed_pack_version(game_dir: &Path, server: Option<&str>) -> Option<String> {
+  let name = pack_name(server);
+  read_meta(&meta_path_in(game_dir, server, &name)).map(|meta| meta.version)
 }
 
 fn read_meta(path: &std::path::Path) -> Option<PackMeta> {
@@ -444,7 +453,7 @@ mod tests {
   }
 
   #[test]
-  fn resource_packs_line_uses_the_1_20_array_form() {
+  fn resource_packs_line_uses_json_array_form() {
     let entries = vec!["fabric".to_string(), "file/bisquite.zip".to_string()];
     assert_eq!(resource_packs_line(&entries), r#"resourcePacks:["fabric","file/bisquite.zip"]"#);
   }

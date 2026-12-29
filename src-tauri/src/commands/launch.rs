@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Per-server virtual host in front of the proxy.
-const SERVER_SUFFIX: &str = ".play.fasberry.fun";
+const SERVER_SUFFIX: &str = ".play.biomebay.gg";
 
 /// G1GC tuning set for Minecraft clients (Java 17/21): lower pause spikes
 /// than the default collector while staying conservative for 2-4 GB heaps.
@@ -46,7 +46,7 @@ const OPTIMIZED_JVM_FLAGS: &[&str] = &[
 /// Proxy hostname; staging builds override `PROXY_HOST`.
 fn proxy_host() -> &'static str {
   if crate::common::PROXY_HOST_OVERRIDE.is_empty() {
-    "play.fasberry.fun"
+    "play.biomebay.gg"
   } else {
     crate::common::PROXY_HOST_OVERRIDE
   }
@@ -446,6 +446,7 @@ fn launch_game(
   game: &crate::auth::GameSession,
   attest_url: &str,
   attest_token: &str,
+  session_id: &str,
 ) -> Result<(), String> {
   crate::diag::info("stage: launch");
   let server_dir = crate::common::layout_server(server);
@@ -461,6 +462,7 @@ fn launch_game(
 
   let mut version_command = std::process::Command::new(java);
   crate::common::no_console(&mut version_command);
+  crate::common::clear_java_env(&mut version_command);
   let version = version_command
     .arg("-version")
     .output()
@@ -479,11 +481,13 @@ fn launch_game(
 
   let mut command = std::process::Command::new(java);
   crate::common::no_console(&mut command);
+  crate::common::clear_java_env(&mut command);
   command
     .current_dir(&server_game)
     .env("BIOMEBAY_AUTOJOIN", "1")
     .env("BIOMEBAY_ATTEST_URL", attest_url)
     .env("BIOMEBAY_ATTEST_TOKEN", attest_token)
+    .env("BIOMEBAY_SESSION_ID", session_id)
     .args(OPTIMIZED_JVM_FLAGS)
     .arg(format!("-Xmx{ram_mb}m"))
     .arg(format!("-Djava.library.path={}", paths.natives.display()))
@@ -583,7 +587,7 @@ fn launch_game(
 
   let mut child = command
     .spawn()
-    .map_err(|e| format!("{}: {e}", crate::tr!("Не удалось запустить игру (нужен Java 17+ в PATH)", "Failed to start the game (Java 17+ is required)")))?;
+    .map_err(|e| format!("{}: {e}", crate::tr!("Не удалось запустить игру", "Failed to start the game")))?;
 
   if Job::Play.cancelled() {
     let _ = child.kill();
@@ -600,13 +604,10 @@ fn launch_game(
     .map_err(|e| e.to_string())?;
   crate::diag::info(format!("game pid={pid}"));
 
-  // The hosts file contains the ticket; remove it after the JVM starts.
-  if let Some(path) = hosts_file.disarm() {
-    std::thread::spawn(move || {
-      std::thread::sleep(std::time::Duration::from_secs(15));
-      let _ = fs::remove_file(path);
-    });
-  }
+  // Keep the hosts file for the whole game session: Java needs it while the
+  // client is still loading resources (which can take longer than a fixed
+  // timeout), and remove it when the JVM exits.
+  let hosts_cleanup = hosts_file.disarm();
 
   let _ = app.emit("game-started", pid);
   crate::rebuild_tray_menu(app);
@@ -615,6 +616,9 @@ fn launch_game(
 
   std::thread::spawn(move || {
     let status = child.wait();
+    if let Some(path) = hosts_cleanup {
+      let _ = fs::remove_file(path);
+    }
     crate::commands::attest::stop();
     let stopped_by_launcher =
       STOPPING_PID.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok();
@@ -661,7 +665,8 @@ pub(super) fn masked_args(command: &std::process::Command) -> Vec<String> {
         return "***".to_string();
       }
 
-      if text == "--accessToken"
+      if text == "--username"
+        || text == "--accessToken"
         || text == "--clientToken"
         || text == "--quickPlayMultiplayer"
       {
@@ -669,7 +674,7 @@ pub(super) fn masked_args(command: &std::process::Command) -> Vec<String> {
         return text.to_string();
       }
 
-      for flag in ["--accessToken=", "--clientToken="] {
+      for flag in ["--username=", "--accessToken=", "--clientToken="] {
         if text.starts_with(flag) {
           return format!("{flag}***");
         }
@@ -713,7 +718,7 @@ fn api_host_entry() -> Option<(String, String)> {
 /// Extra hosts the game needs; `jdk.net.hosts.file` replaces DNS for the whole JVM.
 const GAME_HOSTS: &[&str] = &["textures.minecraft.net"];
 
-fn proxy_ipv4() -> Option<String> {
+pub(super) fn proxy_ipv4() -> Option<String> {
   use std::net::ToSocketAddrs;
 
   (proxy_host(), 25565)
@@ -734,9 +739,10 @@ fn prepare_server_hosts(
   }
 
   let host = ticket_host(server, ticket);
+  let target_label = server.filter(|id| valid_server_id(id)).unwrap_or("default");
 
   if resolve_ipv4(&host, 25565).is_some() {
-    crate::diag::info(format!("server target {host} resolves, no hosts file"));
+    crate::diag::info(format!("server target {target_label} resolves, no hosts file"));
 
     return Ok((None, host));
   }
@@ -777,12 +783,12 @@ fn prepare_server_hosts(
   }
 
   fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
-  crate::diag::info(format!("server target {host} -> {ip}"));
+  crate::diag::info(format!("server target {target_label} -> {ip}"));
   Ok((Some(path), host))
 }
 
 pub(super) fn ticket_host(server: Option<&str>, ticket: &str) -> String {
-  match server {
+  match server.filter(|id| valid_server_id(id)) {
     Some(id) => format!("{id}.{ticket}{SERVER_SUFFIX}"),
     None => format!("{ticket}{SERVER_SUFFIX}"),
   }
@@ -823,7 +829,7 @@ pub async fn play_action(app: AppHandle, nickname: String, ram_mb: Option<u32>, 
     .filter(|value| valid_server_id(value));
 
   crate::diag::info(format!(
-    "play_action start: nickname={nickname} ram={ram_mb} server={}",
+    "play_action start: ram={ram_mb} server={}",
     server.as_deref().unwrap_or("auto")
   ));
 
@@ -856,6 +862,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   let runtime = &target.runtime;
   let server = Some(target.server.as_str());
   let server_game = crate::common::server_game_dir(&game_dir, &target.server);
+  let server_state = crate::common::server_state_dir(&game_dir, &target.server);
   fs::create_dir_all(&server_game).map_err(|e| e.to_string())?;
   let paths = RuntimePaths::new(&game_dir, runtime);
 
@@ -887,6 +894,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
 
     emit(app, crate::tr!("Финальная настройка…", "Final setup…"), 92.0);
     super::profile::ensure_default_options(&server_game)?;
+    super::profile::apply_pending_profile(&server_game, &server_state)?;
     ensure_pack_enabled(server).map_err(|e| format!("{}: {e}", crate::tr!("Ресурс-пак", "Resource pack")))?;
     if let Err(error) = crate::pack::adopt_synced_pack(app, server).await {
       crate::diag::warn(format!("pack meta: {error}"));
@@ -909,7 +917,18 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
   // The game authenticates against our Yggdrasil session endpoint.
   let game = crate::auth::request_game_session().await?;
 
-  let (attest_url, attest_token) = crate::commands::attest::start(app, nickname, server)?;
+  let expected_mod_hashes = {
+    let mod_paths = mods.clone();
+    let game_for_mods = server_game.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+      crate::commands::attest::collect_mod_hashes(&mod_paths, &game_for_mods)
+    })
+    .await
+    .map_err(|error| format!("mod hash task: {error}"))??
+  };
+
+  let (attest_url, attest_token, session_id) =
+    crate::commands::attest::start(app, nickname, server, &target.runtime.loader, &expected_mod_hashes)?;
 
   let result = launch_game(
     app,
@@ -927,6 +946,7 @@ async fn run_play(app: &AppHandle, nickname: &str, ram_mb: u32, server: Option<&
     &game,
     &attest_url,
     &attest_token,
+    &session_id,
   );
 
   if result.is_err() {

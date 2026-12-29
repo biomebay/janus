@@ -58,7 +58,30 @@ pub async fn prefetch(app: AppHandle, server: Option<String>) -> Result<Prefetch
   let game_dir = get_game_dir();
   let _ = fs::create_dir_all(&game_dir);
 
-  let target = resolve_target(&app, &game_dir, server.as_deref()).await?;
+  let requested = server
+    .as_deref()
+    .map(|value| value.trim().to_ascii_lowercase())
+    .filter(|value| super::valid_server_id(value));
+
+  let target = match resolve_target(&app, &game_dir, requested.as_deref()).await {
+    Ok(target) => target,
+    Err(error) => {
+      if let Some(key) = requested {
+        let state = PrefetchState {
+          server: Some(key.clone()),
+          minecraft: None,
+          running: false,
+          ready: false,
+          error: Some(error.clone()),
+        };
+        set_prefetch(&key, state.clone());
+        let _ = app.emit("prefetch-error", error);
+        return Ok(state);
+      }
+
+      return Err(error);
+    }
+  };
   let key = target.server.clone();
 
   if let Some(state) = prefetch_state(&key) {

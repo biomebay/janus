@@ -263,6 +263,12 @@ export const $prefetch = atom(null, "prefetch").pipe(
   }))
 )
 
+export const cancelPrefetch = reatomAsync(async () => {
+  await invoke("cancel_prefetch")
+}, {
+  name: "prefetch.cancel",
+})
+
 export const startPlay = reatomAsync(async (ctx) => {
   const nickname = session().nickname || "Player"
 

@@ -53,6 +53,16 @@ impl RuntimeDescriptor {
       return Err(format!("invalid loader: {loader:?}"));
     }
 
+    if !matches!(loader.as_str(), "vanilla" | "fabric" | "quilt") {
+      return Err(format!(
+        "{}: {loader}",
+        crate::tr!(
+          "Загрузчик не поддерживается лаунчером",
+          "Loader is not supported by the launcher yet"
+        )
+      ));
+    }
+
     if let Some(version) = &loader_version {
       if !valid_token(version, 64) {
         return Err(format!("invalid loader version: {version:?}"));
@@ -127,6 +137,8 @@ pub struct LoaderLibrary {
   pub name: String,
   #[serde(default)]
   pub url: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sha1: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +229,20 @@ mod tests {
     };
 
     assert!(!descriptor.normalized().unwrap().key().contains(".."));
+  }
+
+  #[test]
+  fn unsupported_loader_is_rejected_before_installation() {
+    let descriptor = RuntimeDescriptor {
+      minecraft: "26.3".to_string(),
+      loader: "forge".to_string(),
+      loader_version: Some("1.0".to_string()),
+      java_major: 25,
+    };
+
+    let error = descriptor.normalized().unwrap_err();
+    assert!(error.contains("forge"), "{error}");
+    assert!(error.contains("not supported") || error.contains("не поддерживается"), "{error}");
   }
 
   #[test]

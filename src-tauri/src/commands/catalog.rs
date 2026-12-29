@@ -26,20 +26,12 @@ pub(super) struct Catalog {
 pub(super) struct CatalogServer {
   #[serde(default)]
   pub(super) runtime: Option<RuntimeDescriptor>,
-  #[serde(default)]
-  pub(super) content: Option<CatalogContent>,
   #[serde(default, rename = "clientMod")]
   pub(super) client_mod: Option<String>,
   #[serde(default)]
   pub(super) available: bool,
   #[serde(default)]
   pub(super) excluded: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct CatalogContent {
-  #[serde(default)]
-  pub(super) pack: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,7 +95,7 @@ fn bundle_allowed(bundle: Option<&str>, server: Option<&str>) -> bool {
 }
 
 /// Files without `minecraft` predate multi-version content and target 1.20.4.
-fn file_minecraft_allowed(file: &ContentFile, minecraft: &str) -> bool {
+pub(super) fn file_minecraft_allowed(file: &ContentFile, minecraft: &str) -> bool {
   if file.minecraft.is_empty() {
     return minecraft == "1.20.4";
   }
@@ -144,7 +136,8 @@ pub(super) fn content_mods<'a>(manifest: &'a ContentManifest, server: &str, mine
     .iter()
     .filter(|file| content_file_allowed(file, Some(server), minecraft))
     .filter(|file| {
-      file.path.ends_with(".jar")
+      crate::common::safe_content_path(&file.path)
+        && file.path.ends_with(".jar")
         && (file.path.starts_with("content/mods/") || file.path.starts_with(&format!("mods/{server}/")))
     })
     .collect()
@@ -659,6 +652,20 @@ fn catalog_cache_path(game_dir: &Path) -> PathBuf {
   crate::common::state_dir(game_dir).join("catalog.cache.json")
 }
 
+/// Remote catalog keys become directory names and hosts-file labels.
+fn sanitize_catalog(catalog: Catalog) -> Catalog {
+  let servers: std::collections::HashMap<String, CatalogServer> = catalog
+    .servers
+    .into_iter()
+    .filter(|(id, _)| crate::common::valid_server_id(id))
+    .collect();
+  let default_server = catalog
+    .default_server
+    .filter(|id| crate::common::valid_server_id(id) && servers.contains_key(id));
+
+  Catalog { default_server, servers }
+}
+
 pub(super) async fn fetch_catalog(_app: &AppHandle, game_dir: &Path) -> Option<Catalog> {
   let url = format!("{}/server/catalog", crate::common::api_base());
 
@@ -683,6 +690,7 @@ pub(super) async fn fetch_catalog(_app: &AppHandle, game_dir: &Path) -> Option<C
 
   match fetched {
     Ok(catalog) => {
+      let catalog = sanitize_catalog(catalog);
       let cache = catalog_cache_path(game_dir);
       if let Some(parent) = cache.parent() {
         let _ = fs::create_dir_all(parent);
@@ -695,7 +703,7 @@ pub(super) async fn fetch_catalog(_app: &AppHandle, game_dir: &Path) -> Option<C
     Err(error) => match read_json::<Catalog>(&catalog_cache_path(game_dir)) {
       Ok(catalog) => {
         crate::diag::warn(format!("runtime catalog unavailable ({error}), using the cached copy"));
-        Some(catalog)
+        Some(sanitize_catalog(catalog))
       }
       Err(_) => {
         crate::diag::warn(format!("runtime catalog unavailable ({error})"));
@@ -709,15 +717,22 @@ pub(super) fn catalog_default(catalog: &Catalog) -> Option<String> {
   catalog
     .default_server
     .clone()
-    .filter(|server| catalog.servers.contains_key(server))
+    .filter(|server| crate::common::valid_server_id(server) && catalog.servers.contains_key(server))
     .or_else(|| {
       // Fall back to lobby/any listed server if the default disappeared.
       catalog
         .servers
         .keys()
+        .filter(|server| crate::common::valid_server_id(server))
         .find(|server| server.as_str() == "lobby")
         .cloned()
-        .or_else(|| catalog.servers.keys().next().cloned())
+        .or_else(|| {
+          catalog
+            .servers
+            .keys()
+            .find(|server| crate::common::valid_server_id(server))
+            .cloned()
+        })
     })
 }
 
@@ -728,33 +743,29 @@ fn no_catalog_servers() -> String {
 pub(super) struct PlayTarget {
   pub(super) server: String,
   pub(super) runtime: RuntimeDescriptor,
-  pub(super) pack: Option<String>,
   pub(super) client_mod: String,
 }
 
-/// Resolves the server and runtime; `None` means the network default.
-pub(super) async fn resolve_target(
-  app: &AppHandle,
-  game_dir: &Path,
+/// Resolves the server and runtime from an already fetched catalog. Pure so
+/// multi-version catalog behavior can be tested without network or a Tauri app.
+pub(super) fn resolve_catalog_target(
+  catalog: &Catalog,
   requested: Option<&str>,
 ) -> Result<PlayTarget, String> {
-  let Some(catalog) = fetch_catalog(app, game_dir).await else {
-    return Err(crate::tr!(
-      "Каталог серверов недоступен, проверьте сеть",
-      "The server catalog is unavailable, check the network"
-    )
-    .to_string());
-  };
-
+  let requested = requested.filter(|server| crate::common::valid_server_id(server));
   let server = match requested {
     Some(server) if catalog.servers.contains_key(server) => server.to_string(),
     Some(server) => {
       // UI list can lag after a server removal; fall back to the default.
       crate::diag::warn(format!("requested server {server} is not in the catalog, using the default"));
-      catalog_default(&catalog).ok_or_else(no_catalog_servers)?
+      catalog_default(catalog).ok_or_else(no_catalog_servers)?
     }
-    None => catalog_default(&catalog).ok_or_else(no_catalog_servers)?,
+    None => catalog_default(catalog).ok_or_else(no_catalog_servers)?,
   };
+
+  if !crate::common::valid_server_id(&server) {
+    return Err(format!("{}: {server}", crate::tr!("Некорректный сервер", "Invalid server")));
+  }
 
   let entry = catalog.servers.get(&server);
 
@@ -779,13 +790,29 @@ pub(super) async fn resolve_target(
       ))
     }
   };
-  let pack = entry.and_then(|entry| entry.content.as_ref()).and_then(|content| content.pack.clone());
   let client_mod = entry
     .and_then(|entry| entry.client_mod.clone())
     .filter(|value| value == "optional")
     .unwrap_or_else(|| "required".to_string());
 
-  Ok(PlayTarget { server, runtime, pack, client_mod })
+  Ok(PlayTarget { server, runtime, client_mod })
+}
+
+/// Resolves the server and runtime; `None` means the network default.
+pub(super) async fn resolve_target(
+  app: &AppHandle,
+  game_dir: &Path,
+  requested: Option<&str>,
+) -> Result<PlayTarget, String> {
+  let Some(catalog) = fetch_catalog(app, game_dir).await else {
+    return Err(crate::tr!(
+      "Каталог серверов недоступен, проверьте сеть",
+      "The server catalog is unavailable, check the network"
+    )
+    .to_string());
+  };
+
+  resolve_catalog_target(&catalog, requested)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -808,7 +835,7 @@ pub(super) fn record_server_install(game_dir: &Path, target: &PlayTarget, manife
     runtime: Some(target.runtime.key()),
     minecraft: Some(target.runtime.minecraft.clone()),
     bundle,
-    pack: target.pack.clone(),
+    pack: crate::pack::installed_pack_version(game_dir, Some(&target.server)),
     java_major: Some(target.runtime.java_major),
     last_used: std::time::SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)
@@ -825,20 +852,20 @@ pub(super) fn record_server_install(game_dir: &Path, target: &PlayTarget, manife
   }
 }
 
-fn effective_min_client_version(manifest: &ContentManifest, server: Option<&str>, minecraft: &str) -> Option<String> {
+pub(super) fn effective_min_client_version(manifest: &ContentManifest, server: Option<&str>, minecraft: &str) -> Option<String> {
   content_bundle_names(server, minecraft)
     .iter()
     .find_map(|name| manifest.bundles.get(name).and_then(|bundle| bundle.min_client_version.clone()))
     .or_else(|| manifest.min_client_version.clone())
 }
 
-fn client_mod_version(path: &str) -> Option<String> {
+pub(super) fn client_mod_version(path: &str) -> Option<String> {
   let name = path.rsplit('/').next()?;
   let version = name.strip_prefix("biomebay-client-")?.strip_suffix(".jar")?;
   (!version.is_empty()).then(|| version.to_string())
 }
 
-fn version_at_least(installed: &str, required: &str) -> bool {
+pub(super) fn version_at_least(installed: &str, required: &str) -> bool {
   let parse = |value: &str| -> Vec<u64> {
     value
       .split('.')
@@ -896,6 +923,16 @@ fn check_min_client_version(
   Ok(())
 }
 
+/// True for the shared Biomebay client jar installed directly in `mods/`.
+pub(super) fn is_client_mod_file(file: &ContentFile) -> bool {
+  file.path.starts_with("mods/")
+    && file.path.ends_with(".jar")
+    && file.path.strip_prefix("mods/").is_some_and(|rest| !rest.contains('/'))
+    && matches!(file.bundle.as_deref(), None | Some("") | Some("base"))
+    && crate::common::safe_content_path(&file.path)
+    && file.path.rsplit('/').next().is_some_and(|name| name.starts_with("biomebay-client"))
+}
+
 /// Required client mod must exist, match this runtime's version and satisfy
 /// the manifest's minimum `biomebay-client` version.
 pub(super) fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest: &ContentManifest) -> Result<(), String> {
@@ -904,16 +941,8 @@ pub(super) fn enforce_client_mod(game_dir: &Path, target: &PlayTarget, manifest:
   }
 
   let server_game = crate::common::server_game_dir(game_dir, &target.server);
-  let server_prefix = format!("mods/{}/", target.server);
   // `client_mod: required` means the Biomebay mod, not any base jar like fabric-api.
-  let base_jar = |file: &ContentFile| {
-    file.path.starts_with("mods/")
-      && file.path.ends_with(".jar")
-      && !file.path.starts_with(&server_prefix)
-      && matches!(file.bundle.as_deref(), None | Some("") | Some("base"))
-      && crate::common::safe_content_path(&file.path)
-      && file.path.rsplit('/').next().is_some_and(|name| name.starts_with("biomebay-client"))
-  };
+  let base_jar = |file: &ContentFile| is_client_mod_file(file);
 
   let matches_runtime = |file: &ContentFile| {
     base_jar(file)

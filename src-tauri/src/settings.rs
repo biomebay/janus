@@ -226,6 +226,7 @@ pub fn settings_java_get() -> String {
 fn java_works(path: &str) -> Result<(), String> {
   let mut command = std::process::Command::new(path);
   no_console(&mut command);
+  crate::common::clear_java_env(&mut command);
 
   let output = command
     .arg("-version")
