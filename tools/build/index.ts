@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
-import { resolveVersion } from "./version";
+import { isPrereleaseVersion, resolveVersion } from "./version";
 import { collectNotes } from "./changelog";
 import type { Arch, Channel, Target } from "./types";
 import { publish } from "./publish/s3";
@@ -77,6 +77,21 @@ const dryRun = Boolean(values["dry-run"]);
 const debug = Boolean(values.debug);
 const publishOnly = Boolean(values["publish-only"]);
 const shouldPublish = Boolean(values.publish) || publishOnly;
+const requiresReleaseTag = channel === "prod" && (shouldPublish || (!dryRun && !publishOnly));
+
+if (channel === "prod" && isPrereleaseVersion(version)) {
+  throw new Error(`refusing a prerelease version on the prod channel: ${version}`);
+}
+
+if (requiresReleaseTag) {
+  const head = (await Bun.$`git rev-parse HEAD`.nothrow().text()).trim();
+  const tagRef = `refs/tags/v${version}`;
+  const tagCommit = (await Bun.$`git rev-list -n 1 ${tagRef}`.nothrow().text()).trim();
+
+  if (!head || !tagCommit || tagCommit !== head) {
+    throw new Error(`refusing a production build from an untagged or mismatched HEAD: expected ${tagRef} at HEAD`);
+  }
+}
 
 if (shouldPublish) {
   const dirty = (await Bun.$`git status --porcelain`.text()).trim();
@@ -85,9 +100,12 @@ if (shouldPublish) {
   }
 
   if (values.version) {
-    const tag = await Bun.$`git rev-parse --verify refs/tags/v${version}`.nothrow();
-    if (tag.exitCode !== 0) {
-      throw new Error(`refusing to publish --version ${version} without an existing tag v${version}`);
+    const head = (await Bun.$`git rev-parse HEAD`.nothrow().text()).trim();
+    const tagRef = `refs/tags/v${version}`;
+    const tagCommit = (await Bun.$`git rev-list -n 1 ${tagRef}`.nothrow().text()).trim();
+
+    if (!head || !tagCommit || tagCommit !== head) {
+      throw new Error(`refusing to publish --version ${version} unless ${tagRef} points at HEAD`);
     }
   }
 }
@@ -121,7 +139,7 @@ if (!dryRun && !publishOnly) {
 const notes = values.notes ?? await collectNotes(version);
 
 const builtAt = new Date().toISOString();
-const updater = resolveUpdater({ channel });
+const updater = resolveUpdater({ version });
 
 const allowUnsigned = process.env.ALLOW_UNSIGNED_RELEASE === "true";
 
@@ -154,7 +172,7 @@ if (target === "windows" && !publishOnly) {
 }
 
 if (values.api && !values["proxy-host"]) {
-  console.log("[staging] --api is set without --proxy-host: the game keeps connecting to play.fasberry.fun");
+  console.log("[staging] --api is set without --proxy-host: the game keeps connecting to play.biomebay.gg");
 }
 
 const options = {

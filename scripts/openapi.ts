@@ -15,7 +15,7 @@
  */
 import openapiTS, { astToString } from "openapi-typescript"
 
-const source = process.env.OPENAPI_URL ?? "https://api.fasberry.fun/openapi/json"
+const source = process.env.OPENAPI_URL ?? "https://api.biomebay.gg/openapi/json"
 const output = new URL("../src/shared/gen/schema.ts", import.meta.url)
 
 /** Endpoints called by the launcher frontend. */

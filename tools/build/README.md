@@ -56,10 +56,10 @@ Environment for publishing:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `S3_ENDPOINT` | `https://volume.fasberry.fun` | rustfs public endpoint (S3 API via Traefik) |
+| `S3_ENDPOINT` | `https://volume.biomebay.gg` | rustfs public endpoint (S3 API via Traefik) |
 | `S3_BUCKET` | `releases` | bucket name |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | - | rustfs credentials, required |
-| `PUBLIC_BASE_URL` | `https://api.fasberry.fun/releases` | prefix used in `latest.json` URLs |
+| `PUBLIC_BASE_URL` | `https://api.biomebay.gg/releases` | prefix used in `latest.json` URLs |
 
 ## CI
 
@@ -90,7 +90,7 @@ repo:
 | `WINDOWS_TIMESTAMP_URL` | var (optional) | RFC 3161 timestamp server (default `http://timestamp.digicert.com`) |
 | `WINDOWS_SIGN_DIGEST` | var (optional) | Authenticode digest algorithm (default `sha256`) |
 | `WINDOWS_SIGN_TSP` | var (optional) | `false` switches from RFC 3161 `/tr` to legacy `/t` timestamping |
-| `PUBLIC_API_BASE` | var | origin of the release API (default `https://api.fasberry.fun`) |
+| `PUBLIC_API_BASE` | var | origin of the release API (default `https://api.biomebay.gg`) |
 
 CI imports `WINDOWS_CERTIFICATE` into `Cert:\CurrentUser\My`, puts its thumbprint in
 `WINDOWS_CERTIFICATE_THUMBPRINT`, and `tools/build` adds `bundle.windows`
@@ -118,8 +118,12 @@ Local Network.
 
 `bun tools/build` enables `createUpdaterArtifacts` and injects the endpoint
 (`<api>/releases/<channel>/latest.json`) via `tauri --config`, then passes the
-signatures into `latest.json`. `--publish --channel prod` refuses to run without
-a signature unless `ALLOW_UNSIGNED_RELEASE=true` is set.
+signatures into `latest.json`. The endpoint channel follows the artifact's
+version: prerelease versions (`-dev.…`, `-rc.…`) poll `dev`; stable versions
+poll `prod`. `--publish` with an explicit `--version` requires the matching
+`v<version>` tag to point at `HEAD`. `--publish --channel prod` also refuses
+prerelease versions and unsigned builds unless `ALLOW_UNSIGNED_RELEASE=true` is
+set.
 
 Generate the key pair once:
 
@@ -149,4 +153,6 @@ overwrite each other in the channel file.
 
 Promotion copies the signed artifacts of a version to the target channel and
 rewrites that channel's `latest.json`; rollback republishes a stored version
-snapshot. Neither needs a rebuild, and both use the same S3 env as `--publish`.
+snapshot. Promotion to `prod` accepts only stable versions, so a promoted
+artifact keeps its production updater endpoint. Neither needs a rebuild, and
+both use the same S3 env as `--publish`.

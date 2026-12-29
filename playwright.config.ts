@@ -19,9 +19,9 @@ export default defineConfig({
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
     env: {
-      VITE_API_URL: 'https://api.fasberry.fun',
-      VITE_APP_URL: 'https://app.fasberry.fun',
-      VITE_VOLUME_URL: 'https://volume.fasberry.fun',
+      VITE_API_URL: 'https://api.biomebay.gg',
+      VITE_APP_URL: 'https://app.biomebay.gg',
+      VITE_VOLUME_URL: 'https://volume.biomebay.gg',
     },
   },
 })

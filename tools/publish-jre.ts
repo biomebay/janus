@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 /**
  * Mirrors Temurin JREs into the content bucket and rebuilds the launcher's JRE
- * index. The game host downloads from volume.fasberry.fun instead of GitHub,
+ * index. The game host downloads from volume.biomebay.gg instead of GitHub,
  * which is slow for some players.
  *
- *   S3_ACCESS_KEY=... S3_SECRET_KEY=... bun tools/publish-jre.ts 17 21
+ *   S3_ACCESS_KEY=... S3_SECRET_KEY=... bun tools/publish-jre.ts 17 21 25
  *
  * Writes:
  *   resourcepack/java/<major>/<archive>
@@ -19,7 +19,7 @@ const TARGETS = [
 ];
 
 const majors = process.argv.slice(2).map(Number).filter((value) => Number.isFinite(value));
-if (majors.length === 0) majors.push(21);
+if (majors.length === 0) majors.push(17, 21, 25);
 
 const accessKeyId = process.env.S3_ACCESS_KEY;
 const secretAccessKey = process.env.S3_SECRET_KEY;
@@ -28,7 +28,7 @@ if (!accessKeyId || !secretAccessKey) {
   process.exit(1);
 }
 
-const endpoint = (process.env.S3_ENDPOINT ?? "https://volume.fasberry.fun").replace(/\/$/, "");
+const endpoint = (process.env.S3_ENDPOINT ?? "https://volume.biomebay.gg").replace(/\/$/, "");
 const bucket = process.env.S3_BUCKET ?? "static";
 const client = new S3Client({ endpoint, accessKeyId, secretAccessKey, bucket });
 const INDEX_KEY = "resourcepack/java/index.json";

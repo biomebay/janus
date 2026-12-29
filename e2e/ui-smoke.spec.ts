@@ -56,7 +56,7 @@ function mockIpc(arg: {
       if (command === 'auth_qr_start') {
         return {
           token: 'qrcode-token-1',
-          url: 'https://app.fasberry.fun/qr?token=qrcode-token-1',
+          url: 'https://app.biomebay.gg/qr?token=qrcode-token-1',
           expiresIn: 120,
         }
       }
@@ -240,7 +240,7 @@ async function seed(page: Page, arg: {
     },
   }
 
-  await page.route('https://api.fasberry.fun/**', (route) => {
+  await page.route('https://api.biomebay.gg/**', (route) => {
     const url = route.request().url()
 
     if (url.includes('server/status')) return route.fulfill({ json: status })
@@ -326,6 +326,10 @@ test('content requirements stay on their own server', async ({ page }) => {
 
   await cards.nth(1).locator('button').first().click()
 
+  await expect.poll(async () => page.evaluate(() =>
+    (window as unknown as { __tauriCalls: Array<{ command: string; args?: { server?: string } }> }).__tauriCalls
+      .some((call) => call.command === 'prefetch' && call.args?.server === 'server1'),
+  )).toBe(true)
   await expect(action).toContainText('Играть')
   await expect(cards.nth(1)).not.toContainText('Не установлен')
   await expect(cards.nth(0)).toContainText('Не установлен')

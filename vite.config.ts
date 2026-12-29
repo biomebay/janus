@@ -12,9 +12,9 @@ const host = process.env.TAURI_DEV_HOST;
 // matching VITE_* variable (or a local, gitignored .env). Keeping them here
 // means a fresh checkout and CI both build without a committed env file.
 const PUBLIC_DEFAULTS = {
-  VITE_API_URL: "https://api.fasberry.fun",
-  VITE_VOLUME_URL: "https://volume.fasberry.fun",
-  VITE_APP_URL: "https://app.fasberry.fun",
+  VITE_API_URL: "https://api.biomebay.gg",
+  VITE_VOLUME_URL: "https://volume.biomebay.gg",
+  VITE_APP_URL: "https://app.biomebay.gg",
 } as const;
 
 for (const [key, value] of Object.entries(PUBLIC_DEFAULTS)) {

@@ -1,5 +1,9 @@
 import { $ } from "bun";
 
+export function isPrereleaseVersion(version: string): boolean {
+  return version.split("+")[0].includes("-");
+}
+
 /** Version comes from the git tag (`v0.2.0` -> `0.2.0`), never from a hand edited file. */
 export async function resolveVersion(explicit?: string): Promise<string> {
   if (explicit) return explicit.replace(/^v/, "");

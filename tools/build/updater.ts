@@ -1,7 +1,8 @@
 import type { BuildOptions } from "./types";
+import { isPrereleaseVersion } from "./version";
 
 /** Default public origin of the release API (latest.json and artifact links). */
-const DEFAULT_API_BASE = "https://api.fasberry.fun";
+const DEFAULT_API_BASE = "https://api.biomebay.gg";
 
 export type UpdaterConfig = {
   pubkey: string;
@@ -39,23 +40,27 @@ export function resolveWindowsSigning(): WindowsSigningConfig | undefined {
  * (`TAURI_UPDATER_PUBKEY`), the private key stays a build secret
  * (`TAURI_SIGNING_PRIVATE_KEY`).
  */
-export function resolveUpdater(options: { channel: string }): UpdaterConfig | undefined {
+export function resolveUpdater(options: { version: string }): UpdaterConfig | undefined {
   const pubkey = process.env.TAURI_UPDATER_PUBKEY?.trim();
 
   if (!pubkey) return undefined;
 
   const apiBase = (process.env.PUBLIC_API_BASE ?? DEFAULT_API_BASE).replace(/\/$/, "");
+  // The endpoint is baked into the binary, so it must follow the artifact's
+  // version, not the build's output channel. A stable artifact can therefore be
+  // promoted into prod without continuing to poll the dev channel.
+  const channel = isPrereleaseVersion(options.version) ? "dev" : "prod";
 
   return {
     pubkey,
-    endpoint: `${apiBase}/releases/${options.channel}/latest.json`,
+    endpoint: `${apiBase}/releases/${channel}/latest.json`,
   };
 }
 
 /** Base CSP values, mirrored from `src-tauri/tauri.conf.json`. A merged config
  * replaces array values as a whole, so the full list is passed explicitly. */
-const CSP_CONNECT_SRC = ["'self'", "ipc:", "http://ipc.localhost", "https://api.fasberry.fun"];
-const CSP_IMG_SRC = ["'self'", "asset:", "data:", "https://volume.fasberry.fun"];
+const CSP_CONNECT_SRC = ["'self'", "ipc:", "http://ipc.localhost", "https://api.biomebay.gg"];
+const CSP_IMG_SRC = ["'self'", "asset:", "data:", "https://volume.biomebay.gg"];
 
 /**
  * `tauri build` config merged over `tauri.conf.json`:

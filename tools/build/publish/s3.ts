@@ -102,8 +102,8 @@ export async function publish(artifacts: Artifact[], options: PublishOptions): P
   }
 
   const bucketName = env("S3_BUCKET", "releases");
-  const endpoint = env("S3_ENDPOINT", "https://volume.fasberry.fun");
-  const publicBase = env("PUBLIC_BASE_URL", "https://api.fasberry.fun/releases");
+  const endpoint = env("S3_ENDPOINT", "https://volume.biomebay.gg");
+  const publicBase = env("PUBLIC_BASE_URL", "https://api.biomebay.gg/releases");
 
   const client = new S3Client({
     endpoint,

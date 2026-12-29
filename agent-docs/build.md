@@ -17,6 +17,10 @@ still apply.
 6. Updater signatures come from `tauri build` (`TAURI_SIGNING_PRIVATE_KEY`);
    never hand-write or fake them. A prod publish without `TAURI_UPDATER_PUBKEY`
    is refused on purpose (`ALLOW_UNSIGNED_RELEASE=true` overrides).
+7. The updater endpoint is baked from the version: prerelease versions poll
+   `dev`, stable versions poll `prod`. Never build a prerelease for `prod` or
+   promote a prerelease to `prod`; `--publish --version` must match a tag at
+   `HEAD`.
 
 ## Layout
 
@@ -44,7 +48,7 @@ Channel operations live in `tools/release.ts` (promote/rollback/list).
 | `refusing to publish an unsigned prod release` | set the updater vars/secrets or `ALLOW_UNSIGNED_RELEASE=true` |
 | `WINDOWS_CERTIFICATE secret is required for prod releases` | add the base64 `.pfx` and its password secrets, or build a dev channel |
 | `Invalid Authenticode signature` | missing/invalid timestamp or wrong certificate thumbprint; check the imported PFX and `WINDOWS_TIMESTAMP_URL` |
-| updater says `no update available` right after publishing | endpoint channel/version mismatch: check `<api>/releases/<channel>/latest.json` |
+| updater says `no update available` right after publishing | version/endpoint channel mismatch: prerelease polls `dev`, stable polls `prod`; check the matching `<api>/releases/<channel>/latest.json` |
 | version looks like `0.1.0+<sha>` | no git tag reachable in CI (`fetch-depth: 0` needed) |
 
 ## Touching CI

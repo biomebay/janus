@@ -3,6 +3,7 @@ import { S3Client } from "bun";
 import { parseArgs } from "node:util";
 import type { Channel } from "./build/types";
 import { mergeLatest, type LatestJson } from "./build/publish/s3";
+import { isPrereleaseVersion } from "./build/version";
 
 /**
  * Channel operations on the releases bucket.
@@ -17,8 +18,8 @@ import { mergeLatest, type LatestJson } from "./build/publish/s3";
  */
 
 const BUCKET = process.env.S3_BUCKET ?? "releases";
-const ENDPOINT = process.env.S3_ENDPOINT ?? "https://volume.fasberry.fun";
-const API_BASE = (process.env.PUBLIC_API_BASE ?? "https://api.fasberry.fun").replace(/\/$/, "");
+const ENDPOINT = process.env.S3_ENDPOINT ?? "https://volume.biomebay.gg";
+const API_BASE = (process.env.PUBLIC_API_BASE ?? "https://api.biomebay.gg").replace(/\/$/, "");
 
 const client = new S3Client({
   endpoint: ENDPOINT,
@@ -38,6 +39,26 @@ function keyFromUrl(url: string): string | null {
   if (!path.startsWith(marker)) return null;
 
   return `launcher/${path.slice(marker.length)}`;
+}
+
+export function promotedKey(sourceKey: string, from: Channel, to: Channel): string {
+  const sourcePrefix = `launcher/${from}/`;
+
+  if (!sourceKey.startsWith(sourcePrefix)) {
+    throw new Error(`artifact key ${sourceKey} is not in the ${from} channel`);
+  }
+
+  return `launcher/${to}/${sourceKey.slice(sourcePrefix.length)}`;
+}
+
+export function promotedUrl(url: string, from: Channel, to: Channel): string {
+  const sourceMarker = `/releases/${from}/`;
+
+  if (!url.includes(sourceMarker)) {
+    throw new Error(`artifact url ${url} is not in the ${from} channel`);
+  }
+
+  return url.replace(sourceMarker, `/releases/${to}/`);
 }
 
 async function readSnapshot(channel: Channel, version: string): Promise<LatestJson> {
@@ -61,7 +82,18 @@ async function writeLatest(channel: Channel, snapshot: LatestJson): Promise<void
 }
 
 async function promote(from: Channel, to: Channel, version: string): Promise<void> {
+  if (to === "prod" && isPrereleaseVersion(version)) {
+    throw new Error(`refusing to promote prerelease build ${version} to prod`);
+  }
+
   const snapshot = await readSnapshot(from, version);
+
+  if (snapshot.version !== version) {
+    throw new Error(
+      `snapshot ${from}/${version} declares version ${snapshot.version}, refusing to promote`,
+    );
+  }
+
   const rewritten: LatestJson = { ...snapshot, platforms: {} };
 
   for (const [platform, entry] of Object.entries(snapshot.platforms)) {
@@ -69,7 +101,7 @@ async function promote(from: Channel, to: Channel, version: string): Promise<voi
 
     if (!sourceKey) throw new Error(`unexpected artifact url: ${entry.url}`);
 
-    const targetKey = sourceKey.replace(`/launcher/${from}/`, `/launcher/${to}/`);
+    const targetKey = promotedKey(sourceKey, from, to);
     const bytes = await client.file(sourceKey).arrayBuffer();
 
     await client.write(targetKey, bytes, { type: "application/octet-stream" });
@@ -86,7 +118,7 @@ async function promote(from: Channel, to: Channel, version: string): Promise<voi
 
     rewritten.platforms[platform] = {
       ...entry,
-      url: entry.url.replace(`/releases/${from}/`, `/releases/${to}/`),
+      url: promotedUrl(entry.url, from, to),
     };
 
     console.log(`[promote] ${platform}: ${sourceKey} -> ${targetKey}`);
@@ -147,56 +179,62 @@ async function list(channel: Channel): Promise<void> {
   }
 }
 
-const { values, positionals } = parseArgs({
-  args: Bun.argv.slice(2),
-  options: {
-    from: { type: "string" },
-    to: { type: "string" },
-    channel: { type: "string" },
-    version: { type: "string" },
-  },
-  allowPositionals: true,
-});
+if (import.meta.main) {
+  const { values, positionals } = parseArgs({
+    args: Bun.argv.slice(2),
+    options: {
+      from: { type: "string" },
+      to: { type: "string" },
+      channel: { type: "string" },
+      version: { type: "string" },
+    },
+    allowPositionals: true,
+  });
 
-const command = positionals[0];
+  const command = positionals[0];
 
-function usage(): never {
-  console.log(`usage:
+  function validChannel(value: string | undefined): value is Channel {
+    return value === "dev" || value === "prod";
+  }
+
+  function usage(): never {
+    console.log(`usage:
   bun tools/release promote  --from dev --to prod --version 0.3.0
   bun tools/release rollback --channel prod --version 0.2.0
   bun tools/release assemble --channel prod --version 0.3.0
   bun tools/release list     --channel prod
 
 env: S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY, PUBLIC_API_BASE`);
-  process.exit(2);
-}
-
-try {
-  switch (command) {
-    case "promote": {
-      if (!values.from || !values.to || !values.version) usage();
-      await promote(values.from as Channel, values.to as Channel, values.version!);
-      break;
-    }
-    case "assemble": {
-      if (!values.channel || !values.version) usage();
-      await assemble(values.channel as Channel, values.version!);
-      break;
-    }
-    case "rollback": {
-      if (!values.channel || !values.version) usage();
-      await rollback(values.channel as Channel, values.version!);
-      break;
-    }
-    case "list": {
-      if (!values.channel) usage();
-      await list(values.channel as Channel);
-      break;
-    }
-    default:
-      usage();
+    process.exit(2);
   }
-} catch (error) {
-  console.error(`[release] ${error instanceof Error ? error.message : error}`);
-  process.exit(1);
+
+  try {
+    switch (command) {
+      case "promote": {
+        if (!validChannel(values.from) || !validChannel(values.to) || !values.version) usage();
+        await promote(values.from, values.to, values.version!);
+        break;
+      }
+      case "assemble": {
+        if (!validChannel(values.channel) || !values.version) usage();
+        await assemble(values.channel, values.version!);
+        break;
+      }
+      case "rollback": {
+        if (!validChannel(values.channel) || !values.version) usage();
+        await rollback(values.channel, values.version!);
+        break;
+      }
+      case "list": {
+        if (!validChannel(values.channel)) usage();
+        await list(values.channel);
+        break;
+      }
+      default:
+        usage();
+    }
+  } catch (error) {
+    console.error(`[release] ${error instanceof Error ? error.message : error}`);
+    process.exit(1);
+  }
 }

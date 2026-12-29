@@ -44,14 +44,14 @@
           "'self'",
           "ipc:",
           "http://ipc.localhost",
-          "https://api.fasberry.fun"
+          "https://api.biomebay.gg"
         ],
         "img-src": [
           "'self'",
           "asset:",
           "data:",
-          "https://volume.fasberry.fun",
-          "https://api.fasberry.fun",
+          "https://volume.biomebay.gg",
+          "https://api.biomebay.gg",
           "https://mc-heads.net",
           "http://asset.localhost"
         ]
@@ -77,14 +77,14 @@
           "http://ipc.localhost",
           "http://localhost:1420",
           "ws://localhost:1420",
-          "https://api.fasberry.fun"
+          "https://api.biomebay.gg"
         ],
         "img-src": [
           "'self'",
           "asset:",
           "data:",
-          "https://volume.fasberry.fun",
-          "https://api.fasberry.fun",
+          "https://volume.biomebay.gg",
+          "https://api.biomebay.gg",
           "https://mc-heads.net",
           "http://asset.localhost"
         ]

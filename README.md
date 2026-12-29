@@ -87,6 +87,6 @@ Bundles build only on their own OS; public releases are Windows-only. See
 
 ## Links
 
-- Landing - [fasberry.fun](https://fasberry.fun)
-- Web app - [app.fasberry.fun](https://app.fasberry.fun)
-- API - [api.fasberry.fun](https://api.fasberry.fun)
+- Landing - [biomebay.gg](https://biomebay.gg)
+- Web app - [app.biomebay.gg](https://app.biomebay.gg)
+- API - [api.biomebay.gg](https://api.biomebay.gg)
